@@ -145,6 +145,49 @@ export default function GamerarenaMasterERP() {
   useEffect(() => { sessionsRef.current = sessions; }, [sessions]);
   useEffect(() => { balancesRef.current = balances; }, [balances]);
 
+  // 🟢 FIT-TO-SCREEN (desktop only): shrinks the floor grid just enough that every card,
+  // including the Checkout & Pay buttons, fits the visible screen with no scrollbars.
+  // On phones and tablets this does nothing and the page scrolls normally.
+  const fitOuterRef = useRef<HTMLDivElement>(null);
+  const fitInnerRef = useRef<HTMLDivElement>(null);
+  const fitRef = useRef<() => void>(() => {});
+
+  useEffect(() => {
+    const fit = () => {
+      const outer = fitOuterRef.current;
+      const inner = fitInnerRef.current;
+      if (!outer || !inner) return;
+      if (!window.matchMedia('(min-width: 1024px)').matches) {
+        inner.style.transform = '';
+        inner.style.transformOrigin = '';
+        inner.style.width = '';
+        inner.style.height = '';
+        return;
+      }
+      const availW = outer.clientWidth;
+      const availH = outer.clientHeight;
+      if (!availW || !availH) return;
+      inner.style.transform = 'none';
+      inner.style.width = availW + 'px';
+      inner.style.height = 'auto';
+      const naturalH = inner.offsetHeight;
+      const scale = naturalH > availH ? Math.max(0.5, availH / naturalH) : 1;
+      inner.style.width = (availW / scale) + 'px';
+      inner.style.height = (availH / scale) + 'px';
+      inner.style.transformOrigin = 'top left';
+      inner.style.transform = scale < 1 ? 'scale(' + scale + ')' : 'none';
+    };
+    fitRef.current = fit;
+    fit();
+    const ro = new ResizeObserver(() => fit());
+    if (fitOuterRef.current) ro.observe(fitOuterRef.current);
+    window.addEventListener('resize', fit);
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => fit());
+    return () => { ro.disconnect(); window.removeEventListener('resize', fit); };
+  }, [isAuthenticated]);
+
+  useEffect(() => { fitRef.current(); });
+
   const openFnbForSession = (activeSession: any) => {
     const parsedCart: any[] = [];
     if (activeSession.fnb_items && typeof activeSession.fnb_items === 'string') {
@@ -899,7 +942,8 @@ export default function GamerarenaMasterERP() {
             </div>
             
             {/* 🟢 SYSTEM CARDS GRID */}
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 w-full lg:flex-1 lg:min-h-0 lg:overflow-y-auto custom-scrollbar lg:pb-4">
+            <div ref={fitOuterRef} className="w-full lg:flex-1 lg:min-h-0 lg:overflow-hidden">
+            <div ref={fitInnerRef} className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 lg:gap-3 w-full lg:h-full">
               {SYSTEMS.map((sys, index) => {
                 const activeSession = activeOrReserved.find(a => a.system === sys.id && a.status === 'Active');
                 const upcomingBookings = activeOrReserved.filter(a => a.system === sys.id && a.status === 'Reserved').sort((a,b) => parse12HourToDate(a.entry_time, a.date).getTime() - parse12HourToDate(b.entry_time, b.date).getTime());
@@ -928,9 +972,9 @@ export default function GamerarenaMasterERP() {
                 const userDue = activeSession ? (balances[activeSession.customer] || 0) : 0;
 
                 return (
-                  <div key={sys.id} className={`flex flex-col p-4 rounded-2xl border transition-all duration-300 lg:h-full lg:overflow-y-auto custom-scrollbar bg-[#0B0E14] ${activeSession ? (isOverdue ? 'border-red-500/50 shadow-[0_0_15px_rgba(239,68,68,0.1)]' : 'border-[#00D0FF]/40') : 'border-[#1E293B] hover:border-[#2D3748]'}`}>
+                  <div key={sys.id} className={`flex flex-col p-4 lg:p-2.5 rounded-2xl border transition-all duration-300 lg:h-full min-w-0 bg-[#0B0E14] ${activeSession ? (isOverdue ? 'border-red-500/50 shadow-[0_0_15px_rgba(239,68,68,0.1)]' : 'border-[#00D0FF]/40') : 'border-[#1E293B] hover:border-[#2D3748]'}`}>
                     
-                    <div className="flex justify-between items-center mb-3 shrink-0">
+                    <div className="flex justify-between items-center mb-3 lg:mb-1.5 shrink-0">
                       <div className="flex items-center gap-2">
                         <div className={`p-2 rounded-lg ${activeSession ? (isOverdue ? 'bg-red-500/20 text-red-400' : 'bg-[#00D0FF]/20 text-[#00D0FF]') : 'bg-[#1A2235] text-gray-500'}`}><sys.icon size={16}/></div>
                         <h3 className={`text-base font-black tracking-wide ${activeSession ? 'text-white' : 'text-gray-400'}`}>
@@ -943,7 +987,7 @@ export default function GamerarenaMasterERP() {
                     </div>
 
                     {activeSession ? (
-                      <div className="flex flex-col gap-3 lg:flex-1 lg:min-h-0">
+                      <div className="flex flex-col gap-3 lg:gap-1.5 lg:flex-1 lg:min-h-0">
                           <div className="flex justify-between items-start gap-2 shrink-0">
                              <div className="min-w-0 flex-1 flex flex-col justify-center">
                                 <p className="font-black text-white text-sm flex items-center gap-1.5">
@@ -956,12 +1000,12 @@ export default function GamerarenaMasterERP() {
                                 </div>
                              </div>
                              
-                             <div className={`text-base font-black bg-black/60 px-2.5 py-1.5 rounded-lg border shadow-sm tracking-wide whitespace-nowrap shrink-0 ${timerInfo?.color} ${isOverdue ? 'border-red-500/50' : 'border-[#00D0FF]/40'}`}>
+                             <div className={`text-base lg:text-sm font-black bg-black/60 px-2.5 py-1.5 lg:py-1 rounded-lg border shadow-sm tracking-wide whitespace-nowrap shrink-0 ${timerInfo?.color} ${isOverdue ? 'border-red-500/50' : 'border-[#00D0FF]/40'}`}>
                                  {timerInfo?.text}
                              </div>
                           </div>
                           
-                          <div className={`rounded-xl p-2 sm:p-3 border ${isOverdue ? 'bg-red-950/30 border-red-900/50' : 'bg-[#05070A]/50 border-[#1E293B]'} flex flex-col justify-between shrink-0`}>
+                          <div className={`rounded-xl p-2 sm:p-3 lg:p-2 border ${isOverdue ? 'bg-red-950/30 border-red-900/50' : 'bg-[#05070A]/50 border-[#1E293B]'} flex flex-col justify-between shrink-0`}>
                             <div className="space-y-1">
                                 {holdTotal > 0 && (
                                   <div className="flex justify-between items-center text-[10px] font-bold text-orange-400 bg-orange-500/10 px-2 py-1 rounded-lg">
@@ -972,25 +1016,25 @@ export default function GamerarenaMasterERP() {
                                   <span>Gaming Cost</span><span className="text-white">₹{gamingTotal}</span>
                                 </div>
                                 
-                                <button onClick={() => openFnbForSession(activeSession)} className="w-full flex justify-between items-center text-[11px] font-bold text-gray-400 hover:text-[#00D0FF] hover:bg-[#00D0FF]/10 px-1 py-1.5 rounded-lg transition-all cursor-pointer group">
+                                <button onClick={() => openFnbForSession(activeSession)} className="w-full flex justify-between items-center text-[11px] font-bold text-gray-400 hover:text-[#00D0FF] hover:bg-[#00D0FF]/10 px-1 py-1.5 lg:py-0.5 rounded-lg transition-all cursor-pointer group">
                                   <span className="flex items-center gap-1.5"><ShoppingCart size={14} className="group-hover:text-[#00D0FF]" /> Add F&B</span>
                                   <span className="text-white group-hover:text-[#00D0FF]">₹{fnbTotal}</span>
                                 </button>
                             </div>
                             
-                            <div className={`flex justify-between items-center pt-2 mt-2 border-t ${isOverdue ? 'border-red-900/50' : 'border-[#1E293B]'}`}>
+                            <div className={`flex justify-between items-center pt-2 mt-2 lg:pt-1 lg:mt-1 border-t ${isOverdue ? 'border-red-900/50' : 'border-[#1E293B]'}`}>
                               <span className="text-[10px] uppercase tracking-widest text-gray-500 font-bold px-1">Total Due</span>
-                              <span className={`text-2xl sm:text-3xl font-black px-1 ${isOverdue ? 'text-red-400 drop-shadow-[0_0_8px_rgba(248,113,113,0.8)]' : 'text-[#00D0FF] drop-shadow-[0_0_8px_rgba(0,208,255,0.8)]'}`}>₹{grandTotal}</span>
+                              <span className={`text-2xl sm:text-3xl lg:text-2xl font-black px-1 ${isOverdue ? 'text-red-400 drop-shadow-[0_0_8px_rgba(248,113,113,0.8)]' : 'text-[#00D0FF] drop-shadow-[0_0_8px_rgba(0,208,255,0.8)]'}`}>₹{grandTotal}</span>
                             </div>
                           </div>
 
-                          <div className="flex flex-col gap-2 shrink-0 mt-auto pt-2">
-                            <button onClick={() => triggerCheckoutModalFromRef(activeSession)} className={`w-full text-black py-2 rounded-xl font-black text-xs sm:text-sm transition-all ${isOverdue ? 'bg-red-500 hover:bg-white' : 'bg-[#00D0FF] hover:bg-white'}`}>
+                          <div className="flex flex-col gap-2 lg:gap-1 shrink-0 mt-auto pt-2 lg:pt-1">
+                            <button onClick={() => triggerCheckoutModalFromRef(activeSession)} className={`w-full text-black py-2 lg:py-1.5 rounded-xl font-black text-xs sm:text-sm transition-all ${isOverdue ? 'bg-red-500 hover:bg-white' : 'bg-[#00D0FF] hover:bg-white'}`}>
                                Checkout & Pay <kbd className="hidden lg:inline-block ml-1 px-1.5 py-0.5 bg-black/20 border border-black/30 rounded text-[9px] font-mono">⇧{index + 1}</kbd>
                             </button>
                             
-                            <div className="grid grid-cols-3 gap-2">
-                               <button onClick={() => { setTransferTargetSysId(''); setMigrateDur(1); setMigrateExtra(0); setModal({ type: 'transfer', session: activeSession }); }} className="bg-[#1A2235] hover:bg-white hover:text-black text-gray-400 py-1.5 rounded-lg border border-[#2D3748] transition-all flex justify-center items-center" title="Transfer"><ArrowRightLeft size={14}/></button>
+                            <div className="grid grid-cols-3 gap-2 lg:gap-1">
+                               <button onClick={() => { setTransferTargetSysId(''); setMigrateDur(1); setMigrateExtra(0); setModal({ type: 'transfer', session: activeSession }); }} className="bg-[#1A2235] hover:bg-white hover:text-black text-gray-400 py-1.5 lg:py-1 rounded-lg border border-[#2D3748] transition-all flex justify-center items-center" title="Transfer"><ArrowRightLeft size={14}/></button>
                                
                                <button onClick={() => { 
                                    setEditName(activeSession.customer); 
@@ -998,12 +1042,12 @@ export default function GamerarenaMasterERP() {
                                    setExtra(getExtraFromTotal(sys.type, activeSession.duration, Number(activeSession.total))); 
                                    setEditTime24(`${String(parse12HourToDate(activeSession.entry_time, activeSession.date).getHours()).padStart(2,'0')}:${String(parse12HourToDate(activeSession.entry_time, activeSession.date).getMinutes()).padStart(2,'0')}`);
                                    setModal({ type: 'edit_setup', session: activeSession, sys }); 
-                               }} className="bg-[#1A2235] hover:text-[#00D0FF] hover:border-[#00D0FF] text-gray-400 py-1.5 rounded-lg border border-[#2D3748] transition-all flex justify-center items-center" title="Edit Details"><Edit2 size={14}/></button>
+                               }} className="bg-[#1A2235] hover:text-[#00D0FF] hover:border-[#00D0FF] text-gray-400 py-1.5 lg:py-1 rounded-lg border border-[#2D3748] transition-all flex justify-center items-center" title="Edit Details"><Edit2 size={14}/></button>
 
-                               <button onClick={() => { setExtendDur(0.5); setEditExtra(getExtraFromTotal(sys.type, activeSession.duration, Number(activeSession.total))); setModal({ type: 'extend', session: activeSession, sys }); }} className="bg-[#1A2235] hover:text-[#00D0FF] hover:border-[#00D0FF] text-gray-400 py-1.5 rounded-lg border border-[#2D3748] transition-all flex justify-center items-center" title="Adjust Time"><Clock size={14}/></button>
+                               <button onClick={() => { setExtendDur(0.5); setEditExtra(getExtraFromTotal(sys.type, activeSession.duration, Number(activeSession.total))); setModal({ type: 'extend', session: activeSession, sys }); }} className="bg-[#1A2235] hover:text-[#00D0FF] hover:border-[#00D0FF] text-gray-400 py-1.5 lg:py-1 rounded-lg border border-[#2D3748] transition-all flex justify-center items-center" title="Adjust Time"><Clock size={14}/></button>
                             </div>
 
-                            <button onClick={() => { setIsBookingMode(true); setName(''); setDur(1); setExtra(0); setModal({ type: 'checkin', sys, hasActive: true }); }} className="w-full py-1.5 rounded-lg text-[9px] font-bold uppercase tracking-widest text-yellow-500 bg-yellow-500/5 hover:bg-yellow-500/10 border border-yellow-500/10 transition-all flex items-center justify-center gap-1.5 mt-1"><Plus size={10}/> Future Booking</button>
+                            <button onClick={() => { setIsBookingMode(true); setName(''); setDur(1); setExtra(0); setModal({ type: 'checkin', sys, hasActive: true }); }} className="w-full py-1.5 lg:py-1 rounded-lg text-[9px] font-bold uppercase tracking-widest text-yellow-500 bg-yellow-500/5 hover:bg-yellow-500/10 border border-yellow-500/10 transition-all flex items-center justify-center gap-1.5 mt-1"><Plus size={10}/> Future Booking</button>
                           </div>
                       </div>
                     ) : (
@@ -1015,17 +1059,17 @@ export default function GamerarenaMasterERP() {
 
                     {/* 🟢 UPCOMING BOOKINGS */}
                     {upcomingBookings.length > 0 && (
-                      <div className={`mt-3 pt-3 border-t border-[#1E293B] space-y-2 shrink-0`}>
+                      <div className={`mt-3 pt-3 lg:mt-1.5 lg:pt-1.5 border-t border-[#1E293B] space-y-2 lg:space-y-1 shrink-0`}>
                         {!activeSession && <p className="text-[9px] text-gray-500 font-bold uppercase tracking-widest text-center">Upcoming Bookings</p>}
                         {upcomingBookings.map(booking => (
-                          <div key={booking.id} className="relative bg-[#1A2235] border border-[#2D3748] rounded-xl p-2.5 flex flex-col gap-2 min-w-0">
+                          <div key={booking.id} className="relative bg-[#1A2235] border border-[#2D3748] rounded-xl p-2.5 lg:p-1.5 flex flex-col lg:flex-row lg:items-center gap-2 min-w-0">
                              <div className="absolute left-0 top-0 bottom-0 w-1 bg-yellow-500 rounded-l-xl"></div>
-                             <div className="flex justify-between items-center pl-2 min-w-0">
+                             <div className="flex justify-between items-center pl-2 min-w-0 lg:flex-1">
                                 <span className="text-white text-[11px] font-bold truncate pr-1 flex-1 min-w-0"><User size={10} className="inline text-yellow-500 mb-0.5 mr-1"/>{booking.customer}</span>
                                 <div className="flex items-center gap-1 text-yellow-500 text-[10px] font-black shrink-0">{booking.entry_time} <span className="text-gray-500 font-normal">|</span> {booking.duration}h</div>
                              </div>
                              <div className="flex gap-2 pl-2 shrink-0">
-                                <button onClick={() => handleStartReservation(booking.id)} disabled={!!activeSession || isProcessing} className="flex-1 bg-yellow-500 text-black text-[10px] uppercase font-black py-1.5 rounded-lg hover:bg-yellow-400 disabled:opacity-20 disabled:cursor-not-allowed transition-all">Start</button>
+                                <button onClick={() => handleStartReservation(booking.id)} disabled={!!activeSession || isProcessing} className="flex-1 bg-yellow-500 text-black text-[10px] uppercase font-black py-1.5 lg:py-1 rounded-lg hover:bg-yellow-400 disabled:opacity-20 disabled:cursor-not-allowed transition-all">Start</button>
                                 <button onClick={() => handleCancelReservation(booking.id)} disabled={isProcessing} className="px-3 bg-[#0B0E14] text-gray-400 border border-[#2D3748] hover:text-red-500 hover:border-red-500 rounded-lg transition-all shrink-0" title="Cancel Booking"><X size={12}/></button>
                              </div>
                           </div>
@@ -1035,6 +1079,7 @@ export default function GamerarenaMasterERP() {
                   </div>
                 );
               })}
+            </div>
             </div>
         </div>
 
@@ -1171,7 +1216,7 @@ export default function GamerarenaMasterERP() {
                    </div>
                 ) : (
                    // 🟢 ALL OTHER STANDARD MODALS
-                   <div className="p-4 sm:p-6 w-full lg:max-h-[75vh] overflow-y-auto custom-scrollbar bg-[#05070A] rounded-b-2xl">
+                   <div className="p-4 sm:p-6 w-full lg:max-h-[80vh] overflow-y-auto custom-scrollbar bg-[#05070A] rounded-b-2xl">
                       
                       {modal.type === 'khata_hub' && (() => {
                          const dueCustomers = Object.entries(balances).filter(([name, amount]) => amount > 0);
@@ -1412,7 +1457,7 @@ export default function GamerarenaMasterERP() {
                                  )}
                              </div>
                              
-                             <button onClick={handleCheckout} disabled={isProcessing || (useMembership && !selectedMemberId)} className="w-full bg-[#EF4444] text-white py-3.5 rounded-xl font-black text-sm disabled:opacity-50 hover:bg-red-600 transition-all shadow-[0_0_15px_rgba(239,68,68,0.3)] mt-2">
+                             <button onClick={handleCheckout} disabled={isProcessing || (useMembership && !selectedMemberId)} className="w-full sticky bottom-0 z-10 ring-8 ring-[#05070A] bg-[#EF4444] text-white py-3.5 rounded-xl font-black text-sm disabled:opacity-50 hover:bg-red-600 transition-all shadow-[0_0_15px_rgba(239,68,68,0.3)] mt-2">
                                {isProcessing ? 'Processing...' : 'Confirm & Close'}
                              </button>
                            </div>
@@ -1460,7 +1505,7 @@ export default function GamerarenaMasterERP() {
 
                           <div className="pt-4 border-t border-[#1E293B]">
                             <div className="flex justify-between text-gray-400 mb-3 text-sm"><span>Est Cost:</span><span className="font-black text-white text-lg">₹{getPrice(modal.sys.type, dur, extra)}</span></div>
-                            <button onClick={handleCheckIn} disabled={isProcessing || ((isBookingMode || modal.hasActive) && !name)} className={`w-full text-black py-3.5 rounded-xl font-black text-sm disabled:opacity-50 transition-all ${(isBookingMode || modal.hasActive) ? 'bg-yellow-500 hover:bg-yellow-400 shadow-[0_0_15px_rgba(234,179,8,0.2)]' : 'bg-[#00D0FF] hover:bg-white shadow-[0_0_15px_rgba(0,208,255,0.2)]'}`}>
+                            <button onClick={handleCheckIn} disabled={isProcessing || ((isBookingMode || modal.hasActive) && !name)} className={`w-full sticky bottom-0 z-10 ring-8 ring-[#05070A] text-black py-3.5 rounded-xl font-black text-sm disabled:opacity-50 transition-all ${(isBookingMode || modal.hasActive) ? 'bg-yellow-500 hover:bg-yellow-400 shadow-[0_0_15px_rgba(234,179,8,0.2)]' : 'bg-[#00D0FF] hover:bg-white shadow-[0_0_15px_rgba(0,208,255,0.2)]'}`}>
                               {isProcessing ? 'Processing...' : ((isBookingMode || modal.hasActive) ? 'Lock Reservation' : 'Start Session')}
                             </button>
                           </div>
@@ -1496,7 +1541,7 @@ export default function GamerarenaMasterERP() {
                               </div>
                             )}
                             <div className="pt-4 border-t border-[#1E293B]">
-                               <button onClick={handleAddMiscIncome} disabled={isProcessing || !miscAmount || !miscDesc} className="w-full bg-purple-500 text-white py-3.5 rounded-xl font-black text-sm hover:bg-purple-400 transition-all shadow-[0_0_15px_rgba(168,85,247,0.3)]">
+                               <button onClick={handleAddMiscIncome} disabled={isProcessing || !miscAmount || !miscDesc} className="w-full sticky bottom-0 z-10 ring-8 ring-[#05070A] bg-purple-500 text-white py-3.5 rounded-xl font-black text-sm hover:bg-purple-400 transition-all shadow-[0_0_15px_rgba(168,85,247,0.3)]">
                                  Log Income
                                </button>
                             </div>
@@ -1577,7 +1622,7 @@ export default function GamerarenaMasterERP() {
                               <span>Recalculated Cost:</span>
                               <span className="font-black text-[#00D0FF] text-lg">₹{getPrice(modal.sys.type, dur, extra)}</span>
                             </div>
-                            <button onClick={handleEditSetup} disabled={isProcessing || !editName} className="w-full bg-[#00D0FF] text-black py-3.5 rounded-xl font-black text-sm disabled:opacity-50 hover:bg-white transition-all shadow-[0_0_15px_rgba(0,208,255,0.2)]">Save Corrections</button>
+                            <button onClick={handleEditSetup} disabled={isProcessing || !editName} className="w-full sticky bottom-0 z-10 ring-8 ring-[#05070A] bg-[#00D0FF] text-black py-3.5 rounded-xl font-black text-sm disabled:opacity-50 hover:bg-white transition-all shadow-[0_0_15px_rgba(0,208,255,0.2)]">Save Corrections</button>
                           </div>
                         </div>
                       )}
@@ -1639,7 +1684,7 @@ export default function GamerarenaMasterERP() {
                                     ₹{projectedTotal}
                                   </span>
                                 </div>
-                                <button onClick={handleExtend} disabled={isProcessing || extendDur === 0} className="w-full bg-[#00D0FF] text-black py-3.5 rounded-xl font-black text-sm disabled:opacity-50 hover:bg-white transition-all shadow-[0_0_15px_rgba(0,208,255,0.2)]">
+                                <button onClick={handleExtend} disabled={isProcessing || extendDur === 0} className="w-full sticky bottom-0 z-10 ring-8 ring-[#05070A] bg-[#00D0FF] text-black py-3.5 rounded-xl font-black text-sm disabled:opacity-50 hover:bg-white transition-all shadow-[0_0_15px_rgba(0,208,255,0.2)]">
                                   {extendDur >= 0 ? 'Confirm Extension' : 'Confirm Reduction'}
                                 </button>
                               </div>
@@ -1688,7 +1733,7 @@ export default function GamerarenaMasterERP() {
                               </div>
                             </div>
                           )}
-                          <button onClick={handleTransferConfirm} disabled={!transferTargetSysId || isProcessing} className="w-full bg-[#00D0FF] text-black py-3.5 rounded-xl font-black text-sm hover:bg-white transition-all shadow-[0_0_15px_rgba(0,208,255,0.2)] mt-2">Confirm Transfer</button>
+                          <button onClick={handleTransferConfirm} disabled={!transferTargetSysId || isProcessing} className="w-full sticky bottom-0 z-10 ring-8 ring-[#05070A] bg-[#00D0FF] text-black py-3.5 rounded-xl font-black text-sm hover:bg-white transition-all shadow-[0_0_15px_rgba(0,208,255,0.2)] mt-2">Confirm Transfer</button>
                         </div>
                       )}
                    </div>
