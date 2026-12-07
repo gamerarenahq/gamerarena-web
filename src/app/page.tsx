@@ -189,10 +189,25 @@ export default function GamerarenaMasterERP() {
     const totalWithKhata = grandTotal + prevDue;
 
     let cGaming = 0; let cFnb = 0;
+    const fnbCounts: Record<string, number> = {};
     [...holdSessions, activeSession].forEach(s => {
        cGaming += Number(s.total || 0); 
        cFnb += Number(s.fnb_total || 0);
+
+       if (s.fnb_items && typeof s.fnb_items === 'string') {
+          const cleanedItems = s.fnb_items.replace(/\[\]\s*\|?/g, '').trim();
+          if (cleanedItems) {
+            const itemList = cleanedItems.split('|').map((st: string) => st.trim()).filter(Boolean);
+            itemList.forEach((itemStr: string) => {
+               const pureName = itemStr.replace(/^(\d+x\s*)+/, '').trim();
+               const qtyMatch = itemStr.match(/^(\d+)x/);
+               const qty = qtyMatch ? parseInt(qtyMatch[1]) : 1;
+               fnbCounts[pureName] = (fnbCounts[pureName] || 0) + qty;
+            });
+          }
+       }
     });
+    const aggregatedFnb: string[] = Object.entries(fnbCounts).map(([name, qty]) => `${qty}x ${name}`);
 
     setManualTotal(totalWithKhata); 
     setPayMethod('Cash');
@@ -202,7 +217,7 @@ export default function GamerarenaMasterERP() {
     setCheckoutUPI(''); 
     setUseMembership(false); 
     setSelectedMemberId(''); 
-    setModal({ type: 'checkout', session: activeSession, grandTotal, holdTotal, holdNames, combinedFnbTotal: cFnb, combinedGamingTotal: cGaming, prevDue }); 
+    setModal({ type: 'checkout', session: activeSession, grandTotal, holdTotal, holdNames, combinedFnbTotal: cFnb, combinedGamingTotal: cGaming, aggregatedFnb, prevDue }); 
   };
 
   useEffect(() => {
@@ -1283,9 +1298,9 @@ export default function GamerarenaMasterERP() {
                                    <span>Combined F&B:</span>
                                    <span className="font-bold text-white">₹{modal.combinedFnbTotal}</span>
                                  </div>
-                                 {aggregatedFnb.length > 0 && (
+                                 {modal.aggregatedFnb && modal.aggregatedFnb.length > 0 && (
                                    <div className="bg-[#1A2235] p-2 rounded-xl mt-2 text-[10px] text-[#00D0FF] font-bold space-y-1">
-                                     {aggregatedFnb.map((itemName: string, i: number) => (
+                                     {modal.aggregatedFnb.map((itemName: string, i: number) => (
                                         <div key={i} className="flex justify-between"><span className="truncate">{itemName}</span></div>
                                      ))}
                                    </div>
