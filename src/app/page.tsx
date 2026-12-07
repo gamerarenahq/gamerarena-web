@@ -1021,7 +1021,6 @@ export default function GamerarenaMasterERP() {
                 );
               })}
             </div>
-          </div>
         </div>
 
         {/* 🟢 SAFE MODAL OVERLAY */}
