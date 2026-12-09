@@ -115,7 +115,7 @@ export default function GamerarenaMasterERP() {
   const [time, setTime] = useState('');
   const [isBookingMode, setIsBookingMode] = useState(false);
   
-  const [payMethod, setPayMethod] = useState('Cash');
+  const [payMethod, setPayMethod] = useState('');   // nothing pre-selected: staff must choose
   const [splitCash, setSplitCash] = useState(0);
   
   const [useKhata, setUseKhata] = useState(false);
@@ -282,7 +282,7 @@ export default function GamerarenaMasterERP() {
 
     setManualTotal(Math.max(0, totalWithKhata - advTotal));
     setKhataName(isFullName(activeSession.customer) || String(activeSession.customer || '').toLowerCase() === 'guest' ? (isFullName(activeSession.customer) ? activeSession.customer : '') : activeSession.customer);
-    setPayMethod('Cash');
+    setPayMethod('');
     setSplitCash(0);
     setUseKhata(false);
     setCheckoutCash('');
@@ -545,6 +545,7 @@ export default function GamerarenaMasterERP() {
     const sessionsToClose = [...getHoldSessions(modal.session.id), modal.session];
     const prevDue = Number(modal.prevDue || 0);
     const finalTotal = Math.max(0, Number(manualTotal) || 0);
+    if (!useKhata && finalTotal > 0 && !['Cash', 'UPI', 'Split Payment'].includes(payMethod)) { alert('Please choose Cash, UPI or Split before closing.'); return; }
 
     // A NEW Khata needs the customer's full name (an existing Khata already has its name on file).
     const originalName = String(modal.session.customer || '');
@@ -673,7 +674,7 @@ export default function GamerarenaMasterERP() {
         await supabase.from('customer_balances').delete().eq('customer_name', originalName);
     }
     
-    setModal(null); setPayMethod('Cash'); setSplitCash(0); setUseKhata(false); setCheckoutCash(''); setCheckoutUPI(''); setUseMembership(false); setSelectedMemberId(''); setKhataName('');
+    setModal(null); setPayMethod(''); setSplitCash(0); setUseKhata(false); setCheckoutCash(''); setCheckoutUPI(''); setUseMembership(false); setSelectedMemberId(''); setKhataName('');
     await fetchSessions(); await fetchBalances(); await fetchInventory(); setIsProcessing(false);
   };
 
@@ -938,10 +939,16 @@ export default function GamerarenaMasterERP() {
       todaySales.forEach(s => {
          const gameCost = Number(s.total || 0); 
          const grandTotal = gameCost + Number(s.fnb_total || 0);
+         // Breakup counts only the part of the bill that was actually paid today (unpaid time is not counted)
+         let paidAmt = 0;
+         { const raw = String(s.method || '').trim(); const body = raw.startsWith('Member[') && raw.indexOf('] | ') !== -1 ? raw.substring(raw.indexOf('] | ') + 4).trim() : raw;
+           if (body.startsWith('Split|')) { const pp = body.split('|'); paidAmt = Number(pp[1] || 0) + Number(pp[2] || 0); }
+           else if (body === 'Cash' || body === 'UPI') paidAmt = grandTotal; }
+         const gamePaid = Math.min(gameCost, paidAmt);
          
-         if (String(s.system).includes('PC')) pcRev += gameCost;
-         else if (String(s.system).includes('PS')) ps5Rev += gameCost;
-         else if (String(s.system).includes('SIM')) simRev += gameCost;
+         if (String(s.system).includes('PC')) pcRev += gamePaid;
+         else if (String(s.system).includes('PS')) ps5Rev += gamePaid;
+         else if (String(s.system).includes('SIM')) simRev += gamePaid;
 
          let mRaw = String(s.method || '').trim();
          let m = mRaw;
@@ -1607,9 +1614,12 @@ export default function GamerarenaMasterERP() {
                                  ) : (
                                     <div className="mt-4">
                                       <label className="text-[10px] text-gray-500 font-bold uppercase ml-1">Payment Method</label>
-                                      <select className="w-full mt-1 p-3 text-sm bg-[#0B0E14] rounded-xl border border-[#2D3748] outline-none" value={payMethod} onChange={e => setPayMethod(e.target.value)}>
-                                          <option>Cash</option><option>UPI</option><option>Split Payment</option>
-                                      </select>
+                                      <div className="grid grid-cols-3 gap-2 mt-2">
+                                        {[['Cash', 'Cash'], ['UPI', 'UPI'], ['Split Payment', 'Split']].map(([val, label]) => (
+                                          <button key={val} type="button" onClick={() => setPayMethod(val)} className={`py-3.5 rounded-xl font-black text-sm border transition-all ${payMethod === val ? 'bg-[#00D0FF] text-black border-[#00D0FF]' : 'bg-[#0B0E14] text-gray-300 border-[#2D3748] hover:border-[#00D0FF]'}`}>{label}</button>
+                                        ))}
+                                      </div>
+                                      {payMethod === '' && Number(manualTotal) > 0 && !useKhata && <p className="text-[11px] text-orange-300 font-bold mt-2">Choose Cash, UPI or Split to close. Or tick Khata if the customer will pay later.</p>}
                                       {payMethod === 'Split Payment' && (
                                         <div className="p-3 mt-2 bg-[#1A2235] rounded-xl border border-[#00D0FF]/50 text-sm">
                                           <input type="number" className="w-full p-2 bg-[#0B0E14] rounded-lg outline-none font-bold" placeholder="Cash Amount" value={splitCash || ''} onChange={e => setSplitCash(Number(e.target.value))} />
@@ -1620,7 +1630,7 @@ export default function GamerarenaMasterERP() {
                                  )}
                              </div>
                              
-                             <button onClick={handleCheckout} disabled={isProcessing || (useMembership && !selectedMemberId)} className="w-full sticky bottom-0 z-10 ring-8 ring-[#05070A] bg-[#EF4444] text-white py-3.5 rounded-xl font-black text-sm disabled:opacity-50 hover:bg-red-600 transition-all shadow-[0_0_15px_rgba(239,68,68,0.3)] mt-2">
+                             <button onClick={handleCheckout} disabled={isProcessing || (useMembership && !selectedMemberId) || (!useKhata && Number(manualTotal) > 0 && !['Cash', 'UPI', 'Split Payment'].includes(payMethod))} className="w-full sticky bottom-0 z-10 ring-8 ring-[#05070A] bg-[#EF4444] text-white py-3.5 rounded-xl font-black text-sm disabled:opacity-50 hover:bg-red-600 transition-all shadow-[0_0_15px_rgba(239,68,68,0.3)] mt-2">
                                {isProcessing ? 'Processing...' : (Number(manualTotal) === 0 && (modal.advTotal || 0) > 0 ? 'Close Session (Fully Paid)' : 'Confirm & Close')}
                              </button>
                            </div>
