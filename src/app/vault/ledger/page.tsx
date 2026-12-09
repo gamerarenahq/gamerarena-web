@@ -40,10 +40,6 @@ const EXPENSE_CATS: { name: string; hint: string }[] = [
   { name: 'F&B restock - The Hunger Monkey', hint: 'Stock delivered by the cafe. Becomes cost when sold' },
   { name: 'F&B restock - The Brew Bean Cafe', hint: 'Stock delivered by the cafe. Becomes cost when sold' },
   { name: 'F&B restock - Vendor', hint: 'Chips, cold drinks from your vendor. Becomes cost when sold' },
-  { name: 'Loan Repayment', hint: 'Repayment of any loan. Reduces loan, not profit' },
-  { name: 'Self Drawn', hint: 'Money you take for yourself. Not profit' },
-  { name: 'Card Bill Payment', hint: 'Paying the credit card bill. Not profit' },
-  { name: 'Deposit to Bank', hint: 'Cash moved into bank. Internal, not profit' },
 ];
 
 // Decides what an expense row means. Old categories keep working.
@@ -355,6 +351,7 @@ export default function FinanceDashboard() {
     if (!(amt > 0)) { setMsg({ ok: false, text: 'Please enter an amount.' }); return; }
     if (form.type === 'Investment' && !form.item.trim()) { setMsg({ ok: false, text: 'Please type what you bought.' }); return; }
     if (form.type === 'New loan' && !form.item.trim()) { setMsg({ ok: false, text: 'Please type the lender name.' }); return; }
+    if (form.type !== 'Expense' && form.type !== 'Income' && form.type !== 'Investment' && form.type !== 'New loan' && form.method === 'Credit Card') { setMsg({ ok: false, text: 'Use Cash, UPI or Bank for this type.' }); return; }
     setBusy(true);
     let res: any;
     if (form.type === 'Investment') res = await supabase.from('investments').insert([{ item: form.item.trim(), category: form.invCategory, cost: amt, purchase_date: form.date, note: form.description || null }]);
@@ -363,7 +360,7 @@ export default function FinanceDashboard() {
     else {
       const catMap: Record<string, string> = { 'Loan repayment': 'Loan Repayment', 'Card bill payment': 'Card Bill Payment', 'Drawings': 'Self Drawn', 'Deposit to bank': 'Deposit to Bank' };
       const category = form.type === 'Expense' ? form.category : catMap[form.type];
-      res = await supabase.from('expenses').insert([{ expense_date: form.date, category, description: form.description || null, amount: amt, payment_method: form.method, status: form.status, supplier: form.supplier.trim() || null }]);
+      res = await supabase.from('expenses').insert([{ expense_date: form.date, category, description: form.description || null, amount: amt, payment_method: form.method, status: form.type === 'Expense' ? form.status : 'Paid', supplier: form.supplier.trim() || null }]);
     }
     setBusy(false);
     if (res && res.error) { setMsg({ ok: false, text: 'Not saved. ' + res.error.message }); return; }
@@ -438,6 +435,10 @@ export default function FinanceDashboard() {
           </div>
         </div>
 
+        <div className="flex items-center gap-2 text-[11px] font-black">
+          <span data-k="cmp-gap" className={checkOk ? 'text-emerald-400' : 'text-red-300'}>{checkOk ? '✓ Cash check: ties out' : `Cash check off by ₹${inr(cur.gap)}`}</span>
+        </div>
+
         {loadFailed.length > 0 && <div className="bg-red-500/10 border border-red-500/40 text-red-300 text-xs font-bold p-4 rounded-2xl">Could not load: {loadFailed.join(', ')}. Numbers may be incomplete. Reload.</div>}
 
         {/* HERO: COST RECOVERED */}
@@ -446,6 +447,7 @@ export default function FinanceDashboard() {
             <div>
               <p className={LABEL}>Cost recovered so far</p>
               <p data-k="breakeven" className="text-5xl font-black text-[#00D0FF] mt-1">{pct.toFixed(1)}%</p>
+              {investTotal === 0 && <p className="text-xs text-orange-300 font-bold mt-2">No investment entered yet. Add each hardware item (Add entry → Investment) to start the roadmap.</p>}
               <p className="text-sm font-bold text-gray-300 mt-1">₹{inr(recovered)} earned of ₹{inr(investTotal)} invested · <span className="text-orange-300">₹{inr(toGo)} to go</span></p>
             </div>
             <div className="flex-1 max-w-xl">
@@ -456,8 +458,8 @@ export default function FinanceDashboard() {
               <div className="relative h-4 text-[10px] font-black text-gray-500 mt-1">{milestones.map((m) => <span key={m} className="absolute -translate-x-1/2" style={{ left: `${m}%` }}>{m}%</span>)}</div>
               <div className="grid grid-cols-3 gap-3 mt-4 text-center">
                 <div className="bg-[#0B0E14] rounded-xl p-2.5 border border-[#1E293B]"><p className="text-[9px] text-gray-500 font-black uppercase">Avg profit / month</p><p className="font-black text-sm">₹{inr(avgMonthly)}</p></div>
-                <div className="bg-[#0B0E14] rounded-xl p-2.5 border border-[#1E293B]"><p className="text-[9px] text-gray-500 font-black uppercase">Months to go</p><p className="font-black text-sm">{monthsLeft ?? '—'}</p></div>
-                <div className="bg-[#0B0E14] rounded-xl p-2.5 border border-[#1E293B]"><p className="text-[9px] text-gray-500 font-black uppercase">Expected finish</p><p className="font-black text-sm">{finishDate ?? 'Not at this pace'}</p></div>
+                <div className="bg-[#0B0E14] rounded-xl p-2.5 border border-[#1E293B]"><p className="text-[9px] text-gray-500 font-black uppercase">Months to go</p><p className="font-black text-sm">{investTotal === 0 ? '—' : toGo === 0 ? 'Done' : monthsLeft ?? '—'}</p></div>
+                <div className="bg-[#0B0E14] rounded-xl p-2.5 border border-[#1E293B]"><p className="text-[9px] text-gray-500 font-black uppercase">Expected finish</p><p className="font-black text-sm">{investTotal === 0 ? '—' : finishDate ?? 'Not at this pace'}</p></div>
               </div>
               <p className="text-[10px] text-gray-500 font-bold mt-2">Average of your last 3 full months. Changes as your profit changes.</p>
             </div>
@@ -476,7 +478,7 @@ export default function FinanceDashboard() {
               {(form.type === 'Investment' || form.type === 'New loan') && <input className={inputCls} placeholder={form.type === 'New loan' ? 'Lender' : 'What did you buy?'} value={form.item} onChange={(e: any) => setForm({ ...form, item: e.target.value })} />}
               <input type="date" className={`${inputCls} [color-scheme:dark]`} value={form.date} onChange={(e: any) => setForm({ ...form, date: e.target.value })} />
               <input type="number" placeholder="Amount ₹" className={inputCls} value={form.amount} onChange={(e: any) => setForm({ ...form, amount: e.target.value })} />
-              {form.type !== 'Investment' && form.type !== 'New loan' && <select className={inputCls} value={form.method} onChange={(e: any) => setForm({ ...form, method: e.target.value })}>{['Cash', 'UPI', 'Bank', 'Credit Card'].map((m) => <option key={m}>{m}</option>)}</select>}
+              {form.type !== 'Investment' && form.type !== 'New loan' && <select className={inputCls} value={form.method} onChange={(e: any) => setForm({ ...form, method: e.target.value })}>{(form.type === 'Expense' || form.type === 'Income' ? ['Cash', 'UPI', 'Bank', 'Credit Card'] : ['Cash', 'UPI', 'Bank']).map((m) => <option key={m}>{m}</option>)}</select>}
               {form.type === 'Expense' && <select className={inputCls} value={form.status} onChange={(e: any) => setForm({ ...form, status: e.target.value })}><option>Paid</option><option>Pending</option></select>}
               {isStockType && <input className={inputCls} placeholder="Supplier (optional)" value={form.supplier} onChange={(e: any) => setForm({ ...form, supplier: e.target.value })} />}
               <input className={`${inputCls} md:col-span-3`} placeholder="Description (optional)" value={form.description} onChange={(e: any) => setForm({ ...form, description: e.target.value })} />
@@ -495,7 +497,7 @@ export default function FinanceDashboard() {
             { k: 'net', t: `Net profit · ${R.label}`, v: `₹${inr(cur.net)}`, c: cur.net >= 0 ? 'text-emerald-400' : 'text-red-400', s: `Gross − fixed, adhoc and other expenses ₹${inr(cur.opexAll)}. Excludes loans and drawings` },
             { k: 'hours', t: `Gaming hours · ${R.label}`, v: `${inr(cur.hours)} hrs`, c: 'text-white', s: `Gaming sales ₹${inr(cur.gamingSales)} (F&B excluded)` },
             { k: 'cash', t: 'Cash + bank now', v: `₹${inr(cashNow)}`, c: 'text-emerald-400', s: `9 Dec balance + movements since` },
-            { k: 'loan', t: 'Loans still owed', v: `₹${inr(owed)}`, c: 'text-orange-400', s: `Borrowed ₹${inr(borrowed)} − repaid ₹${inr(repaid)}` },
+            { k: 'loan', t: 'Loans still owed', v: loans.length === 0 ? 'Not entered' : `₹${inr(Math.max(0, owed))}`, c: 'text-orange-400', s: loans.length === 0 ? 'Add your loan: Add entry → New loan' : `${borrowed > 0 ? Math.round((repaid / borrowed) * 100) : 0}% repaid · borrowed ₹${inr(borrowed)} − repaid ₹${inr(repaid)}` },
           ].map((x) => (
             <div key={x.k} className={CARD}>
               <p className={LABEL}>{x.t}</p>
@@ -521,14 +523,13 @@ export default function FinanceDashboard() {
             </div>
           </div>
           <div className={CARD}>
-            <p className={LABEL}>F&amp;B purchases · {R.label}</p>
-            <div className="mt-3 space-y-2.5">
-              {stockRows.length === 0 && <p className="text-sm text-gray-500 font-bold">No stock bought in this period.</p>}
-              {stockRows.map(([k, v]) => (
-                <div key={k}><div className="flex justify-between text-xs font-bold"><span>{k}</span><span>₹{inr(v)}</span></div><Bar value={v} max={stockMax} color="#00D0FF" /></div>
-              ))}
+            <p className={LABEL}>F&amp;B stock · {R.label}</p>
+            <div className="grid grid-cols-3 gap-3 mt-3">
+              <div><p className="text-[10px] text-gray-500 font-black uppercase">Bought</p><p data-k="fnb-bought" className="text-2xl font-black text-white">₹{inr(cur.stockAll)}</p></div>
+              <div><p className="text-[10px] text-gray-500 font-black uppercase">Sold (cost)</p><p className="text-2xl font-black text-white">₹{inr(cur.cogs)}</p></div>
+              <div><p className="text-[10px] text-gray-500 font-black uppercase">Added to shelf</p><p className={`text-2xl font-black ${cur.stockAll - cur.cogs >= 0 ? 'text-orange-400' : 'text-emerald-400'}`}>₹{inr(cur.stockAll - cur.cogs)}</p></div>
             </div>
-            <p className="text-[11px] text-gray-500 font-bold mt-3">Bought ₹{inr(cur.stockAll)} · sold (cost) ₹{inr(cur.cogs)} · added to shelf ₹{inr(cur.stockAll - cur.cogs)}</p>
+            <p className="text-[11px] text-gray-500 font-bold mt-3">Negative on the shelf means you sold more stock than you bought in this period (opening stock running down).</p>
           </div>
         </div>
 
@@ -593,22 +594,6 @@ export default function FinanceDashboard() {
             </div>
             <p className="text-[11px] text-gray-500 font-bold mt-3">Repaid ₹{inr(repaid)} of ₹{inr(borrowed)} · still owed ₹{inr(owed)}</p>
           </div>
-        </div>
-
-        {/* COMPARE WITH OLD METHOD */}
-        <div className={CARD}>
-          <p className={LABEL}>Compare with the old method · {R.label}</p>
-          <div className="overflow-x-auto mt-3">
-            <table className="w-full text-left text-sm font-bold">
-              <thead><tr className="text-gray-500 uppercase tracking-widest text-[10px]"><th className="py-2">Measure</th><th className="text-right">New</th><th className="text-right">Old</th><th className="text-right">Difference</th></tr></thead>
-              <tbody>
-                <tr className="border-t border-[#1E293B]"><td className="py-2">Earned profit (sales when played) · {R.label}</td><td className="text-right" data-k="cmp-new">₹{inr(cur.profit)}</td><td className="text-right" data-k="cmp-old">₹{inr(oldProfit)}</td><td className="text-right">₹{inr(cur.profit - oldProfit)}</td></tr>
-                <tr className="border-t border-[#1E293B]"><td className="py-2">Profit · lifetime</td><td className="text-right">₹{inr(life.profit)}</td><td className="text-right">₹{inr(oldLifetime)}</td><td className="text-right">₹{inr(life.profit - oldLifetime)}</td></tr>
-                <tr className="border-t border-[#1E293B]"><td className="py-2">Cash movement check</td><td className="text-right" data-k="cmp-gap">{checkOk ? 'Ties out' : `Gap ₹${inr(cur.gap)}`}</td><td className="text-right text-gray-500">n/a</td><td></td></tr>
-              </tbody>
-            </table>
-          </div>
-          <p className="text-[11px] text-gray-500 font-bold mt-3">The only difference: the old method counts all stock bought as a cost at purchase. The new method counts only the cost of stock actually sold. The difference equals the stock added to your shelf in the period.</p>
         </div>
 
         <details className={CARD}>
