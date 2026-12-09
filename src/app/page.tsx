@@ -989,21 +989,7 @@ export default function GamerarenaMasterERP() {
       });
     }
 
-    const cashWithdrawn = Math.floor(eodCash / 100) * 100;
-    const floatForward = eodCash - cashWithdrawn;
-
-    await supabase.from('daily_ledger').upsert({
-      date: todayStr,
-      gaming_revenue: pcRev + ps5Rev + simRev,
-      fnb_revenue: fnbRev,
-      misc_revenue: miscRev,
-      gross_total: pcRev + ps5Rev + simRev + fnbRev + miscRev,
-      cash_collected: eodCash,
-      cash_withdrawn: cashWithdrawn,
-      float_forward: floatForward,
-      upi_collected: eodUPI,
-      upi_status: 'Pending'
-    }, { onConflict: 'date' });
+    // 🟢 Close Day is READ-ONLY: it only shows today's earnings. It never saves or changes anything.
 
     // Advance money sitting on sessions that are still open (not counted until they close)
     const advHeld = sessionsRef.current.filter(x => ['Active', 'Reserved', 'Hold'].includes(x.status)).reduce((sum, x) => sum + paidOf(x), 0);
