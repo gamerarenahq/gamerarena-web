@@ -499,6 +499,97 @@ export default function FinanceDashboard() {
           </div>
         </div>
 
+        {/* PERIOD TILES */}
+        <div className="grid grid-cols-2 xl:grid-cols-4 gap-3">
+          {[
+            { k: 'profit', t: `Gross profit · ${R.label}`, v: `₹${inr(cur.gross)}`, c: cur.gross >= 0 ? 'text-emerald-400' : 'text-red-400', s: `Cash + UPI ₹${inr(cur.received)} − F&B bills ₹${inr(cur.fnbBills)} + F&B profit ₹${inr(cur.fnbProfit)}` },
+            { k: 'net', t: `Net profit · ${R.label}`, v: `₹${inr(cur.net)}`, c: cur.net >= 0 ? 'text-emerald-400' : 'text-red-400', s: `Gross − fixed, adhoc and other expenses ₹${inr(cur.opexAll)}. Excludes loans and drawings` },
+            { k: 'hours', t: `Gaming hours · ${R.label}`, v: `${inr(cur.hours)} hrs`, c: 'text-white', s: `Gaming sales ₹${inr(cur.gamingSales)} (F&B excluded)` },
+            { k: 'cash', t: 'Cash + bank now', v: `₹${inr(cashNow)}`, c: 'text-emerald-400', s: `9 Dec balance + movements since` },
+            { k: 'owner', t: 'Your money in (lifetime)', v: `₹${inr(exp.filter((e: any) => e.category === 'Owner Capital In').reduce((s: number, e: any) => s + num(e.amount), 0))}`, c: 'text-white', s: `Drawn by you ₹${inr(life.drawPaid)} · not profit` },
+            { k: 'loan', t: 'Loans still owed', v: loans.length === 0 ? 'Not entered' : `₹${inr(Math.max(0, owed))}`, c: 'text-orange-400', s: loans.length === 0 ? 'Add your loan: Add entry → New loan' : `${borrowed > 0 ? Math.round((repaid / borrowed) * 100) : 0}% repaid · borrowed ₹${inr(borrowed)} − repaid ₹${inr(repaid)}` },
+          ].map((x) => (
+            <div key={x.k} className={CARD}>
+              <p className={LABEL}>{x.t}</p>
+              <p data-k={x.k} className={`text-2xl font-black mt-1 ${x.c}`}>{x.v}</p>
+              <p className="text-[10px] text-gray-500 font-bold mt-1">{x.s}</p>
+            </div>
+          ))}
+        </div>
+
+        {/* COMPLETE EXPENSE LOG: view, edit and delete any entry */}
+        <div className={CARD}>
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 mb-4">
+            <div>
+              <p className={LABEL}>Complete expense log</p>
+              <p className="text-[11px] text-gray-500 font-bold mt-1">Click Edit to change any field, then Save. Use the search or category filter to find an entry.</p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <input className={inputCls} placeholder="Search…" value={logSearch} onChange={(e: any) => { setLogSearch(e.target.value); setLogLimit(100); }} />
+              <select className={inputCls} value={logCat} onChange={(e: any) => { setLogCat(e.target.value); setLogLimit(100); }}>
+                <option value="All">All categories</option>
+                {Array.from(new Set([...EXPENSE_CATS.map((c) => c.name), ...exp.map((e: any) => String(e.category || '')).filter(Boolean)])).sort().map((c) => <option key={c} value={c}>{c}</option>)}
+              </select>
+            </div>
+          </div>
+          {(() => {
+            const q = logSearch.trim().toLowerCase();
+            const rows = exp
+              .filter((e: any) => dayOf(e, 'expense_date') && (logCat === 'All' || e.category === logCat) && (!q || `${e.category} ${e.description || ''} ${e.supplier || ''} ${e.amount}`.toLowerCase().includes(q)))
+              .slice()
+              .sort((a: any, b: any) => { const da = dayOf(a, 'expense_date'); const db2 = dayOf(b, 'expense_date'); return da === db2 ? Number(b.id) - Number(a.id) : (da < db2 ? 1 : -1); });
+            const total = rows.reduce((s2: number, e: any) => s2 + num(e.amount), 0);
+            const shown = rows.slice(0, logLimit);
+            const cellIn = 'w-full bg-[#0B0E14] p-2 rounded-lg border border-[#2D3748] text-xs font-bold text-white outline-none';
+            if (rows.length === 0) return <p className="text-sm text-gray-500 font-bold py-6 text-center">No expense entries match.</p>;
+            return (
+              <>
+                <p className="text-[11px] text-gray-500 font-bold mb-2">{rows.length} entr{rows.length === 1 ? 'y' : 'ies'} · total ₹{inr(total)}</p>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs font-bold whitespace-nowrap">
+                    <thead><tr className="text-gray-500 uppercase tracking-widest text-[10px] border-b border-[#1E293B]">
+                      <th className="py-2 pr-3">Date</th><th className="pr-3">Category</th><th className="pr-3">Description</th><th className="pr-3 text-right">Amount</th><th className="pr-3">Paid by</th><th className="pr-3">Status</th><th className="text-right">Action</th>
+                    </tr></thead>
+                    <tbody>
+                      {shown.map((e: any) => {
+                        if (logEdit === e.id) {
+                          const allCats = Array.from(new Set([...EXPENSE_CATS.map((c) => c.name), 'Owner Capital In', ...exp.map((x: any) => String(x.category || '')).filter(Boolean)])).sort();
+                          return (
+                            <tr key={e.id} className="border-t border-emerald-500/40 bg-emerald-500/5 align-top">
+                              <td className="py-2 pr-2"><input type="date" className={cellIn} value={logVals.expense_date} onChange={(x: any) => setLogVals({ ...logVals, expense_date: x.target.value })} /></td>
+                              <td className="pr-2"><select className={cellIn} value={logVals.category} onChange={(x: any) => setLogVals({ ...logVals, category: x.target.value })}>{allCats.map((c) => <option key={c} value={c}>{c}</option>)}</select></td>
+                              <td className="pr-2"><input className={cellIn} value={logVals.description} onChange={(x: any) => setLogVals({ ...logVals, description: x.target.value })} /><input className={`${cellIn} mt-1`} placeholder="Lender / supplier" value={logVals.supplier} onChange={(x: any) => setLogVals({ ...logVals, supplier: x.target.value })} /></td>
+                              <td className="pr-2"><input type="number" className={`${cellIn} text-right`} value={logVals.amount} onChange={(x: any) => setLogVals({ ...logVals, amount: x.target.value })} /></td>
+                              <td className="pr-2"><select className={cellIn} value={logVals.payment_method} onChange={(x: any) => setLogVals({ ...logVals, payment_method: x.target.value })}>{['Cash', 'UPI', 'Bank', 'Credit Card'].map((m) => <option key={m}>{m}</option>)}</select></td>
+                              <td className="pr-2"><select className={cellIn} value={logVals.status} onChange={(x: any) => setLogVals({ ...logVals, status: x.target.value })}><option>Paid</option><option>Pending</option></select></td>
+                              <td className="text-right"><div className="flex justify-end gap-2"><button onClick={() => saveLog(e)} className="bg-emerald-500 text-black px-3 py-2 rounded-lg text-[11px] font-black">Save</button><button onClick={() => setLogEdit(null)} className="bg-[#1A2235] text-gray-300 px-3 py-2 rounded-lg text-[11px] font-black">Cancel</button></div></td>
+                            </tr>
+                          );
+                        }
+                        return (
+                          <tr key={e.id} className="border-t border-[#1E293B]">
+                            <td className="py-2.5 pr-3 text-gray-400">{dayOf(e, 'expense_date')}</td>
+                            <td className="pr-3 text-white">{e.category}</td>
+                            <td className="pr-3 text-gray-300">{e.description || ''}{e.supplier ? <span className="text-gray-500"> · {e.supplier}</span> : null}</td>
+                            <td className="pr-3 text-right text-red-300">₹{inr(num(e.amount))}</td>
+                            <td className="pr-3 text-gray-400">{e.payment_method || ''}</td>
+                            <td className="pr-3"><span className={`px-2 py-0.5 rounded text-[10px] ${isCard(e) ? 'bg-orange-500/15 text-orange-300' : isPending(e) ? 'bg-orange-500/15 text-orange-300' : 'bg-emerald-500/15 text-emerald-300'}`}>{isCard(e) ? 'Card' : isPending(e) ? 'Pending' : 'Paid'}</span></td>
+                            <td className="text-right"><div className="flex justify-end gap-2">
+                              <button onClick={() => { setLogEdit(e.id); setLogVals({ expense_date: dayOf(e, 'expense_date'), category: e.category, description: e.description || '', amount: e.amount, payment_method: e.payment_method || 'Cash', status: e.status || 'Paid', supplier: e.supplier || '' }); }} className="text-[#00D0FF] hover:text-white px-2 py-1 rounded-lg border border-[#2D3748]">Edit</button>
+                              <button onClick={() => removeExpense(e.id)} className="text-gray-500 hover:text-red-400 px-2 py-1 rounded-lg border border-[#2D3748]"><Trash2 size={13} /></button>
+                            </div></td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+                {rows.length > logLimit && <button onClick={() => setLogLimit(logLimit + 100)} className="mt-3 text-xs font-black text-orange-400 hover:text-white">Show 100 more ({rows.length - logLimit} left)</button>}
+              </>
+            );
+          })()}
+        </div>
+
         {showAdd && (
           <div className={CARD}>
             <div className="flex justify-between items-center mb-3"><p className={LABEL}>Add entry</p><button onClick={() => setShowAdd(false)} className="text-gray-500 hover:text-white"><X size={16} /></button></div>
@@ -513,7 +604,7 @@ export default function FinanceDashboard() {
               <input type="number" placeholder="Amount ₹" className={inputCls} value={form.amount} onChange={(e: any) => setForm({ ...form, amount: e.target.value })} />
               {form.type !== 'Investment' && form.type !== 'New loan' && <select className={inputCls} value={form.method} onChange={(e: any) => setForm({ ...form, method: e.target.value })}>{(form.type === 'Expense' || form.type === 'Income' ? ['Cash', 'UPI', 'Bank', 'Credit Card'] : ['Cash', 'UPI', 'Bank']).map((m) => <option key={m}>{m}</option>)}</select>}
               {form.type === 'Expense' && <select className={inputCls} value={form.status} onChange={(e: any) => setForm({ ...form, status: e.target.value })}><option>Paid</option><option>Pending</option></select>}
-              {isStockType && <input className={inputCls} placeholder="Supplier (optional)" value={form.supplier} onChange={(e: any) => setForm({ ...form, supplier: e.target.value })} />}
+              {(isStockType || form.type === 'Loan repayment') && <input className={inputCls} placeholder={form.type === 'Loan repayment' ? 'Who you paid (lender name)' : 'Supplier (optional)'} value={form.supplier} onChange={(e: any) => setForm({ ...form, supplier: e.target.value })} />}
               <input className={`${inputCls} md:col-span-3`} placeholder="Description (optional)" value={form.description} onChange={(e: any) => setForm({ ...form, description: e.target.value })} />
             </div>
             <div className="flex items-center gap-3 mt-3">
@@ -522,6 +613,39 @@ export default function FinanceDashboard() {
             </div>
           </div>
         )}
+
+        {/* LENDERS: what you borrowed, paid and still owe, per person */}
+        <div className={CARD}>
+          <p className={LABEL}>Lenders · who you borrowed from</p>
+          <p className="text-[11px] text-gray-500 font-bold mt-1 mb-3">Paid = loan repayments linked to this name. To link or change one, use Edit in the expense log and fill Lender.</p>
+          {(() => {
+            const names = Array.from(new Set([...loans.map((l: any) => String(l.lender || '').trim()), ...exp.filter((e: any) => kindOf(e.category) === 'loan').map((e: any) => String(e.supplier || '').trim())].filter(Boolean))).sort();
+            const repays = exp.filter((e: any) => kindOf(e.category) === 'loan' && !isCard(e) && !isPending(e));
+            const rows = names.map((n) => {
+              const borrowed = loans.filter((l: any) => String(l.lender || '').trim() === n).reduce((x: number, l: any) => x + num(l.principal), 0);
+              const mine = repays.filter((e: any) => String(e.supplier || '').trim() === n);
+              const paid = mine.reduce((x: number, e: any) => x + num(e.amount), 0);
+              return { n, borrowed, paid, owe: borrowed - paid, count: mine.length };
+            });
+            const unassigned = repays.filter((e: any) => !String(e.supplier || '').trim()).reduce((x: number, e: any) => x + num(e.amount), 0);
+            const totalOwe = rows.reduce((x, r) => x + r.owe, 0);
+            if (rows.length === 0) return <p className="text-sm text-orange-300 font-bold">No lenders yet. Add a loan with Add entry → New loan.</p>;
+            return (
+              <>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-sm font-bold whitespace-nowrap">
+                    <thead><tr className="text-gray-500 uppercase tracking-widest text-[10px] border-b border-[#1E293B]"><th className="py-2">Lender</th><th className="text-right">Borrowed</th><th className="text-right">Paid to them</th><th className="text-right">Still owe</th><th className="text-right">Payments</th></tr></thead>
+                    <tbody>{rows.map((r) => (
+                      <tr key={r.n} className="border-t border-[#1E293B]"><td className="py-2.5 text-white">{r.n}</td><td className="text-right">₹{inr(r.borrowed)}</td><td className="text-right text-emerald-400">₹{inr(r.paid)}</td><td className={`text-right ${r.owe > 0 ? 'text-orange-400' : 'text-emerald-400'}`}>₹{inr(r.owe)}</td><td className="text-right text-gray-400">{r.count}</td></tr>
+                    ))}</tbody>
+                    <tfoot><tr className="border-t-2 border-[#1E293B]"><td className="py-2.5 font-black">Total</td><td className="text-right font-black">₹{inr(rows.reduce((x, r) => x + r.borrowed, 0))}</td><td className="text-right font-black text-emerald-400">₹{inr(rows.reduce((x, r) => x + r.paid, 0))}</td><td className="text-right font-black text-orange-400">₹{inr(totalOwe)}</td><td></td></tr></tfoot>
+                  </table>
+                </div>
+                {unassigned > 0 && <p className="text-xs text-orange-300 font-bold mt-3">₹{inr(unassigned)} of repayments have no lender name yet. Open the expense log, press Edit, and fill Lender so it counts against the right person.</p>}
+              </>
+            );
+          })()}
+        </div>
 
         {/* MANAGE ENTRIES: edit or delete anything */}
         <div className={CARD}>
@@ -592,97 +716,6 @@ export default function FinanceDashboard() {
               </>
             );
           })()}
-        </div>
-
-        {/* COMPLETE EXPENSE LOG: view, edit and delete any entry */}
-        <div className={CARD}>
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 mb-4">
-            <div>
-              <p className={LABEL}>Complete expense log</p>
-              <p className="text-[11px] text-gray-500 font-bold mt-1">Click Edit to change any field, then Save. Use the search or category filter to find an entry.</p>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <input className={inputCls} placeholder="Search…" value={logSearch} onChange={(e: any) => { setLogSearch(e.target.value); setLogLimit(100); }} />
-              <select className={inputCls} value={logCat} onChange={(e: any) => { setLogCat(e.target.value); setLogLimit(100); }}>
-                <option value="All">All categories</option>
-                {Array.from(new Set([...EXPENSE_CATS.map((c) => c.name), ...exp.map((e: any) => String(e.category || '')).filter(Boolean)])).sort().map((c) => <option key={c} value={c}>{c}</option>)}
-              </select>
-            </div>
-          </div>
-          {(() => {
-            const q = logSearch.trim().toLowerCase();
-            const rows = exp
-              .filter((e: any) => dayOf(e, 'expense_date') && (logCat === 'All' || e.category === logCat) && (!q || `${e.category} ${e.description || ''} ${e.supplier || ''} ${e.amount}`.toLowerCase().includes(q)))
-              .slice()
-              .sort((a: any, b: any) => { const da = dayOf(a, 'expense_date'); const db2 = dayOf(b, 'expense_date'); return da === db2 ? Number(b.id) - Number(a.id) : (da < db2 ? 1 : -1); });
-            const total = rows.reduce((s2: number, e: any) => s2 + num(e.amount), 0);
-            const shown = rows.slice(0, logLimit);
-            const cellIn = 'w-full bg-[#0B0E14] p-2 rounded-lg border border-[#2D3748] text-xs font-bold text-white outline-none';
-            if (rows.length === 0) return <p className="text-sm text-gray-500 font-bold py-6 text-center">No expense entries match.</p>;
-            return (
-              <>
-                <p className="text-[11px] text-gray-500 font-bold mb-2">{rows.length} entr{rows.length === 1 ? 'y' : 'ies'} · total ₹{inr(total)}</p>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs font-bold whitespace-nowrap">
-                    <thead><tr className="text-gray-500 uppercase tracking-widest text-[10px] border-b border-[#1E293B]">
-                      <th className="py-2 pr-3">Date</th><th className="pr-3">Category</th><th className="pr-3">Description</th><th className="pr-3 text-right">Amount</th><th className="pr-3">Paid by</th><th className="pr-3">Status</th><th className="text-right">Action</th>
-                    </tr></thead>
-                    <tbody>
-                      {shown.map((e: any) => {
-                        if (logEdit === e.id) {
-                          const allCats = Array.from(new Set([...EXPENSE_CATS.map((c) => c.name), 'Owner Capital In', ...exp.map((x: any) => String(x.category || '')).filter(Boolean)])).sort();
-                          return (
-                            <tr key={e.id} className="border-t border-emerald-500/40 bg-emerald-500/5 align-top">
-                              <td className="py-2 pr-2"><input type="date" className={cellIn} value={logVals.expense_date} onChange={(x: any) => setLogVals({ ...logVals, expense_date: x.target.value })} /></td>
-                              <td className="pr-2"><select className={cellIn} value={logVals.category} onChange={(x: any) => setLogVals({ ...logVals, category: x.target.value })}>{allCats.map((c) => <option key={c} value={c}>{c}</option>)}</select></td>
-                              <td className="pr-2"><input className={cellIn} value={logVals.description} onChange={(x: any) => setLogVals({ ...logVals, description: x.target.value })} /></td>
-                              <td className="pr-2"><input type="number" className={`${cellIn} text-right`} value={logVals.amount} onChange={(x: any) => setLogVals({ ...logVals, amount: x.target.value })} /></td>
-                              <td className="pr-2"><select className={cellIn} value={logVals.payment_method} onChange={(x: any) => setLogVals({ ...logVals, payment_method: x.target.value })}>{['Cash', 'UPI', 'Bank', 'Credit Card'].map((m) => <option key={m}>{m}</option>)}</select></td>
-                              <td className="pr-2"><select className={cellIn} value={logVals.status} onChange={(x: any) => setLogVals({ ...logVals, status: x.target.value })}><option>Paid</option><option>Pending</option></select></td>
-                              <td className="text-right"><div className="flex justify-end gap-2"><button onClick={() => saveLog(e)} className="bg-emerald-500 text-black px-3 py-2 rounded-lg text-[11px] font-black">Save</button><button onClick={() => setLogEdit(null)} className="bg-[#1A2235] text-gray-300 px-3 py-2 rounded-lg text-[11px] font-black">Cancel</button></div></td>
-                            </tr>
-                          );
-                        }
-                        return (
-                          <tr key={e.id} className="border-t border-[#1E293B]">
-                            <td className="py-2.5 pr-3 text-gray-400">{dayOf(e, 'expense_date')}</td>
-                            <td className="pr-3 text-white">{e.category}</td>
-                            <td className="pr-3 text-gray-300">{e.description || ''}{e.supplier ? <span className="text-gray-500"> · {e.supplier}</span> : null}</td>
-                            <td className="pr-3 text-right text-red-300">₹{inr(num(e.amount))}</td>
-                            <td className="pr-3 text-gray-400">{e.payment_method || ''}</td>
-                            <td className="pr-3"><span className={`px-2 py-0.5 rounded text-[10px] ${isCard(e) ? 'bg-orange-500/15 text-orange-300' : isPending(e) ? 'bg-orange-500/15 text-orange-300' : 'bg-emerald-500/15 text-emerald-300'}`}>{isCard(e) ? 'Card' : isPending(e) ? 'Pending' : 'Paid'}</span></td>
-                            <td className="text-right"><div className="flex justify-end gap-2">
-                              <button onClick={() => { setLogEdit(e.id); setLogVals({ expense_date: dayOf(e, 'expense_date'), category: e.category, description: e.description || '', amount: e.amount, payment_method: e.payment_method || 'Cash', status: e.status || 'Paid', supplier: e.supplier || '' }); }} className="text-[#00D0FF] hover:text-white px-2 py-1 rounded-lg border border-[#2D3748]">Edit</button>
-                              <button onClick={() => removeExpense(e.id)} className="text-gray-500 hover:text-red-400 px-2 py-1 rounded-lg border border-[#2D3748]"><Trash2 size={13} /></button>
-                            </div></td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-                {rows.length > logLimit && <button onClick={() => setLogLimit(logLimit + 100)} className="mt-3 text-xs font-black text-orange-400 hover:text-white">Show 100 more ({rows.length - logLimit} left)</button>}
-              </>
-            );
-          })()}
-        </div>
-
-        {/* PERIOD TILES */}
-        <div className="grid grid-cols-2 xl:grid-cols-4 gap-3">
-          {[
-            { k: 'profit', t: `Gross profit · ${R.label}`, v: `₹${inr(cur.gross)}`, c: cur.gross >= 0 ? 'text-emerald-400' : 'text-red-400', s: `Cash + UPI ₹${inr(cur.received)} − F&B bills ₹${inr(cur.fnbBills)} + F&B profit ₹${inr(cur.fnbProfit)}` },
-            { k: 'net', t: `Net profit · ${R.label}`, v: `₹${inr(cur.net)}`, c: cur.net >= 0 ? 'text-emerald-400' : 'text-red-400', s: `Gross − fixed, adhoc and other expenses ₹${inr(cur.opexAll)}. Excludes loans and drawings` },
-            { k: 'hours', t: `Gaming hours · ${R.label}`, v: `${inr(cur.hours)} hrs`, c: 'text-white', s: `Gaming sales ₹${inr(cur.gamingSales)} (F&B excluded)` },
-            { k: 'cash', t: 'Cash + bank now', v: `₹${inr(cashNow)}`, c: 'text-emerald-400', s: `9 Dec balance + movements since` },
-            { k: 'owner', t: 'Your money in (lifetime)', v: `₹${inr(exp.filter((e: any) => e.category === 'Owner Capital In').reduce((s: number, e: any) => s + num(e.amount), 0))}`, c: 'text-white', s: `Drawn by you ₹${inr(life.drawPaid)} · not profit` },
-            { k: 'loan', t: 'Loans still owed', v: loans.length === 0 ? 'Not entered' : `₹${inr(Math.max(0, owed))}`, c: 'text-orange-400', s: loans.length === 0 ? 'Add your loan: Add entry → New loan' : `${borrowed > 0 ? Math.round((repaid / borrowed) * 100) : 0}% repaid · borrowed ₹${inr(borrowed)} − repaid ₹${inr(repaid)}` },
-          ].map((x) => (
-            <div key={x.k} className={CARD}>
-              <p className={LABEL}>{x.t}</p>
-              <p data-k={x.k} className={`text-2xl font-black mt-1 ${x.c}`}>{x.v}</p>
-              <p className="text-[10px] text-gray-500 font-bold mt-1">{x.s}</p>
-            </div>
-          ))}
         </div>
 
         {/* CARD + SUPPLIERS */}
