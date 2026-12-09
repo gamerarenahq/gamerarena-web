@@ -259,6 +259,7 @@ export default function FinanceDashboard() {
   const [editKey, setEditKey] = useState<string | null>(null);
   const [editVals, setEditVals] = useState<any>({});
   const savingRef = useRef(false);
+  const paidTo = (name: string): number => exp.filter((e: any) => kindOf(e.category) === 'loan' && !isCard(e) && !isPending(e) && String(e.supplier || '').trim() === name).reduce((x: number, e: any) => x + num(e.amount), 0);
   const [logSearch, setLogSearch] = useState('');
   const [logCat, setLogCat] = useState('All');
   const [logLimit, setLogLimit] = useState(100);
@@ -800,7 +801,7 @@ export default function FinanceDashboard() {
             <div className="mt-3 space-y-2.5">
               {loans.length === 0 && <p className="text-xs text-orange-300 font-bold">No loan added yet. Use Add entry → New loan.</p>}
               {loans.map((l: any) => (
-                <div key={l.id}><div className="flex justify-between text-xs font-bold"><span>{l.lender}</span><span>₹{inr(num(l.principal))}</span></div><Bar value={repaid / Math.max(1, borrowed) * num(l.principal)} max={num(l.principal) || 1} color="#34D399" /></div>
+                <div key={l.id}><div className="flex justify-between text-xs font-bold"><span>{l.lender}</span><span>₹{inr(num(l.principal))}</span></div><Bar value={paidTo(String(l.lender || '').trim())} max={num(l.principal) || 1} color="#34D399" /><p className="text-[10px] text-gray-500 font-bold mt-0.5">Paid ₹{inr(paidTo(String(l.lender || '').trim()))} · owe ₹{inr(Math.max(0, num(l.principal) - paidTo(String(l.lender || '').trim())))}</p></div>
               ))}
             </div>
             <p className="text-[11px] text-gray-500 font-bold mt-3">Repaid ₹{inr(repaid)} of ₹{inr(borrowed)} · still owed ₹{inr(owed)}</p>
