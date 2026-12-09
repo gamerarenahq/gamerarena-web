@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { supabase } from '../../supabaseClient';
-import { Lock, AlertCircle, CheckCircle2, Trash2, Plus, X } from 'lucide-react';
+import { Lock, AlertCircle, CheckCircle2, Trash2, Plus, X, Monitor, Package, BarChart3, Building2 } from 'lucide-react';
 
 // ---------------------------------------------------------------------
 //  GAMERARENA FINANCE — every number is built from raw entries.
@@ -94,6 +94,7 @@ const isPending = (e: any) => String(e.status || '').trim() === 'Pending';
 function figures(a: string, b: string, sales: any[], cafe: any[], exp: any[], loans: any[], invs: any[]) {
   const inR = (d: string) => d >= a && d <= b;
   let salesRec = 0; let received = 0; let unpaidSales = 0; let khataRec = 0; let cogs = 0;
+  let hours = 0; let gamingSales = 0; let fnbBills = 0; let fnbProfit = 0;
 
   sales.forEach((s: any) => {
     if (String(s.status || '').trim() !== 'Completed') return;
@@ -103,6 +104,8 @@ function figures(a: string, b: string, sales: any[], cafe: any[], exp: any[], lo
     const p = parseMethod(s.method, grand);
     const rec = p.known ? p.cash + p.upi + p.other : 0;
     salesRec += grand; received += rec; unpaidSales += grand - rec;
+    if (!s.system || String(s.system).toUpperCase() !== 'MANUAL') { hours += num(s.duration); gamingSales += raw - (d < LEGACY_CUTOFF ? fnb : 0); }
+    fnbBills += fnb;
   });
 
   cafe.forEach((c: any) => {
@@ -114,9 +117,11 @@ function figures(a: string, b: string, sales: any[], cafe: any[], exp: any[], lo
       if (it.includes('Khata Paid')) { khataRec += rec; received += rec; return; }
       salesRec += rev; received += rec; unpaidSales += rev - rec; return;
     }
-    if (meth.toLowerCase() === 'tab' || it.startsWith('[Tab Update]')) { cogs += cost; return; }   // F&B eaten on a session
+    const pr = isNaN(Number(c.profit)) ? rev - cost : Number(c.profit);
+    if (meth.toLowerCase() === 'tab' || it.startsWith('[Tab Update]')) { cogs += cost; fnbProfit += pr; return; }   // F&B eaten on a session
     const p = parseMethod(meth, rev); const rec = p.known ? p.cash + p.upi + p.other : 0;
     salesRec += rev; received += rec; unpaidSales += rev - rec; cogs += cost;
+    fnbBills += rev; fnbProfit += pr;   // everything left here is counter F&B
   });
 
   let opexAll = 0; let opexUnpaid = 0; let stockAll = 0; let stockUnpaid = 0;
@@ -136,6 +141,8 @@ function figures(a: string, b: string, sales: any[], cafe: any[], exp: any[], lo
   let invest = 0; invs.forEach((i: any) => { const d = dayOf(i, 'purchase_date'); if (d && inR(d)) invest += num(i.cost); });
   let loansIn = 0; loans.forEach((l: any) => { const d = dayOf(l, 'start_date'); if (d && inR(d)) loansIn += num(l.principal); });
 
+  const gross = received - fnbBills + fnbProfit;
+  const net = gross - opexAll;
   const opexPaid = opexAll - opexUnpaid;
   const stockPaid = stockAll - stockUnpaid;
   const profit = salesRec - cogs - opexAll;
@@ -151,6 +158,7 @@ function figures(a: string, b: string, sales: any[], cafe: any[], exp: any[], lo
     salesRec, received, unpaidSales, khataRec, cogs, opexAll, opexUnpaid, opexPaid,
     stockAll, stockUnpaid, stockPaid, profit, dRec, loanPaid, drawPaid, cardPaid, invest, loansIn, capital,
     derived, actual, gap: derived - actual,
+    hours, gamingSales, fnbBills, fnbProfit, gross, net,
   };
 }
 
@@ -250,7 +258,7 @@ export default function FinanceDashboard() {
   const [ce, setCe] = useState('');
   const [form, setForm] = useState<any>(blankForm());
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
-  const [showAdd, setShowAdd] = useState(false);
+  const [showAdd, setShowAdd] = useState(true);
   const [today, setToday] = useState(IST.format(new Date()));
 
   const load = async () => {
@@ -281,7 +289,7 @@ export default function FinanceDashboard() {
     const out: any[] = []; let m = monthStart(BUSINESS_START); const cur0 = monthStart(today); let guard = 0;
     while (m <= cur0 && guard < 60) {
       const f = figures(m, monthEnd(m), sales, cafe, exp, loans, invs);
-      out.push({ key: m, label: monthLabel(m), sales: f.salesRec, ...f });
+      out.push({ key: m, label: monthLabel(m), sales: f.salesRec, ...f, profit: f.net });
       m = shiftMonth(m, 1); guard++;
     }
     return out;
@@ -289,7 +297,7 @@ export default function FinanceDashboard() {
 
   // Cost recovered and roadmap
   const investTotal = invs.reduce((s: number, i: any) => s + num(i.cost), 0);
-  const recovered = Math.max(0, sinceStart.profit);
+  const recovered = Math.max(0, sinceStart.net);
   const pct = investTotal > 0 ? Math.min(100, (recovered / investTotal) * 100) : 0;
   const toGo = Math.max(0, investTotal - recovered);
   const fullMonths = months.filter((m) => m.key < monthStart(today));
@@ -396,7 +404,20 @@ export default function FinanceDashboard() {
   const isStockType = form.type === 'Expense' && kindOf(form.category) === 'stock';
 
   return (
-    <div className="min-h-screen w-full bg-[#05070A] text-white font-sans p-4 sm:p-8">
+    <div className="flex flex-col md:flex-row min-h-screen w-full bg-[#05070A] text-white font-sans">
+      <div className="hidden md:flex w-16 bg-[#0B0E14] border-r border-[#1E293B] flex-col items-center py-4 shrink-0 gap-4">
+        <a href="/" className="p-3 bg-[#1A2235] text-gray-400 hover:text-[#00D0FF] border border-[#2D3748] rounded-xl" title="Live Floor"><Monitor size={20} /></a>
+        <a href="/vault/inventory" className="p-3 bg-[#1A2235] text-gray-400 hover:text-[#00D0FF] border border-[#2D3748] rounded-xl" title="Inventory"><Package size={20} /></a>
+        <a href="/vault" className="p-3 bg-[#1A2235] text-gray-400 hover:text-orange-500 border border-[#2D3748] rounded-xl" title="Master Vault"><BarChart3 size={20} /></a>
+        <div className="p-3 bg-emerald-500/20 text-emerald-400 border border-emerald-500 rounded-xl" title="Finance"><Building2 size={20} /></div>
+      </div>
+      <div className="md:hidden fixed bottom-0 left-0 right-0 h-16 bg-[#0B0E14] border-t border-[#1E293B] flex items-center justify-around z-40">
+        <a href="/" className="p-2.5 text-gray-400" title="Live Floor"><Monitor size={20} /></a>
+        <a href="/vault/inventory" className="p-2.5 text-gray-400" title="Inventory"><Package size={20} /></a>
+        <a href="/vault" className="p-2.5 text-gray-400" title="Master Vault"><BarChart3 size={20} /></a>
+        <div className="p-2.5 text-emerald-400" title="Finance"><Building2 size={20} /></div>
+      </div>
+      <div className="flex-1 min-w-0 p-4 sm:p-8 pb-24 md:pb-8">
       <div className="max-w-7xl mx-auto flex flex-col gap-5">
 
         <div className="flex flex-col md:flex-row justify-between md:items-end gap-3">
@@ -470,14 +491,15 @@ export default function FinanceDashboard() {
         {/* PERIOD TILES */}
         <div className="grid grid-cols-2 xl:grid-cols-4 gap-3">
           {[
-            { k: 'profit', t: `Profit · ${R.label}`, v: `₹${inr(cur.profit)}`, c: profitTone, s: `Sales ₹${inr(cur.salesRec)} − F&B sold ₹${inr(cur.cogs)} − expenses ₹${inr(cur.opexAll)}` },
-            { k: 'sales', t: 'Sales', v: `₹${inr(cur.salesRec)}`, c: 'text-white', s: `Money received ₹${inr(cur.received)}` },
+            { k: 'profit', t: `Gross profit · ${R.label}`, v: `₹${inr(cur.gross)}`, c: cur.gross >= 0 ? 'text-emerald-400' : 'text-red-400', s: `Cash + UPI ₹${inr(cur.received)} − F&B bills ₹${inr(cur.fnbBills)} + F&B profit ₹${inr(cur.fnbProfit)}` },
+            { k: 'net', t: `Net profit · ${R.label}`, v: `₹${inr(cur.net)}`, c: cur.net >= 0 ? 'text-emerald-400' : 'text-red-400', s: `Gross − fixed, adhoc and other expenses ₹${inr(cur.opexAll)}. Excludes loans and drawings` },
+            { k: 'hours', t: `Gaming hours · ${R.label}`, v: `${inr(cur.hours)} hrs`, c: 'text-white', s: `Gaming sales ₹${inr(cur.gamingSales)} (F&B excluded)` },
             { k: 'cash', t: 'Cash + bank now', v: `₹${inr(cashNow)}`, c: 'text-emerald-400', s: `9 Dec balance + movements since` },
             { k: 'loan', t: 'Loans still owed', v: `₹${inr(owed)}`, c: 'text-orange-400', s: `Borrowed ₹${inr(borrowed)} − repaid ₹${inr(repaid)}` },
           ].map((x) => (
             <div key={x.k} className={CARD}>
               <p className={LABEL}>{x.t}</p>
-              <p data-k={x.k === 'profit' ? 'profit' : undefined} className={`text-2xl font-black mt-1 ${x.c}`}>{x.v}</p>
+              <p data-k={x.k} className={`text-2xl font-black mt-1 ${x.c}`}>{x.v}</p>
               <p className="text-[10px] text-gray-500 font-bold mt-1">{x.s}</p>
             </div>
           ))}
@@ -580,7 +602,7 @@ export default function FinanceDashboard() {
             <table className="w-full text-left text-sm font-bold">
               <thead><tr className="text-gray-500 uppercase tracking-widest text-[10px]"><th className="py-2">Measure</th><th className="text-right">New</th><th className="text-right">Old</th><th className="text-right">Difference</th></tr></thead>
               <tbody>
-                <tr className="border-t border-[#1E293B]"><td className="py-2">Profit · {R.label}</td><td className="text-right" data-k="cmp-new">₹{inr(cur.profit)}</td><td className="text-right" data-k="cmp-old">₹{inr(oldProfit)}</td><td className="text-right">₹{inr(cur.profit - oldProfit)}</td></tr>
+                <tr className="border-t border-[#1E293B]"><td className="py-2">Earned profit (sales when played) · {R.label}</td><td className="text-right" data-k="cmp-new">₹{inr(cur.profit)}</td><td className="text-right" data-k="cmp-old">₹{inr(oldProfit)}</td><td className="text-right">₹{inr(cur.profit - oldProfit)}</td></tr>
                 <tr className="border-t border-[#1E293B]"><td className="py-2">Profit · lifetime</td><td className="text-right">₹{inr(life.profit)}</td><td className="text-right">₹{inr(oldLifetime)}</td><td className="text-right">₹{inr(life.profit - oldLifetime)}</td></tr>
                 <tr className="border-t border-[#1E293B]"><td className="py-2">Cash movement check</td><td className="text-right" data-k="cmp-gap">{checkOk ? 'Ties out' : `Gap ₹${inr(cur.gap)}`}</td><td className="text-right text-gray-500">n/a</td><td></td></tr>
               </tbody>
@@ -606,6 +628,7 @@ export default function FinanceDashboard() {
             </div>
           </div>
         </details>
+      </div>
       </div>
     </div>
   );
