@@ -82,6 +82,19 @@ const playAlertSound = () => {
   } catch (error) { console.warn("Audio alert blocked."); }
 };
 
+// 🟢 HELPERS (money + names)
+// A "full name" = at least two words, each at least 2 letters, and not "Guest".
+function isFullName(n: string) {
+  const t = String(n || '').trim();
+  if (t.toLowerCase() === 'guest') return false;
+  const parts = t.split(/\s+/).filter(Boolean);
+  return parts.length >= 2 && parts.every(p => p.length >= 2);
+}
+// Money already received for a session before checkout (upfront payment / advance).
+function paidOf(s: any) {
+  return Number(s?.paid_cash || 0) + Number(s?.paid_upi || 0);
+}
+
 export default function GamerarenaMasterERP() {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [password, setPassword] = useState('');
@@ -111,6 +124,13 @@ export default function GamerarenaMasterERP() {
   
   const [khataReport, setKhataReport] = useState<any>(null);
   const [khataSettleMethod, setKhataSettleMethod] = useState('Cash');
+  const [khataPayAmount, setKhataPayAmount] = useState<number | string>('');
+  const [khataName, setKhataName] = useState('');
+  const [advAmount, setAdvAmount] = useState<number | string>('');
+  const [advMethod, setAdvMethod] = useState('Cash');
+  const [collectAmount, setCollectAmount] = useState<number | string>('');
+  const [collectMethod, setCollectMethod] = useState('Cash');
+  const overdueAlertRef = useRef<Record<number, number>>({});
 
   const [manualTotal, setManualTotal] = useState<number | string>(0);
   const [extendDur, setExtendDur] = useState(0.5);
@@ -145,6 +165,49 @@ export default function GamerarenaMasterERP() {
   useEffect(() => { sessionsRef.current = sessions; }, [sessions]);
   useEffect(() => { balancesRef.current = balances; }, [balances]);
 
+  // 🟢 FIT-TO-SCREEN (desktop only): shrinks the floor grid just enough that every card,
+  // including the Checkout & Pay buttons, fits the visible screen with no scrollbars.
+  // On phones and tablets this does nothing and the page scrolls normally.
+  const fitOuterRef = useRef<HTMLDivElement>(null);
+  const fitInnerRef = useRef<HTMLDivElement>(null);
+  const fitRef = useRef<() => void>(() => {});
+
+  useEffect(() => {
+    const fit = () => {
+      const outer = fitOuterRef.current;
+      const inner = fitInnerRef.current;
+      if (!outer || !inner) return;
+      if (!window.matchMedia('(min-width: 1024px)').matches) {
+        inner.style.transform = '';
+        inner.style.transformOrigin = '';
+        inner.style.width = '';
+        inner.style.height = '';
+        return;
+      }
+      const availW = outer.clientWidth;
+      const availH = outer.clientHeight;
+      if (!availW || !availH) return;
+      inner.style.transform = 'none';
+      inner.style.width = availW + 'px';
+      inner.style.height = 'auto';
+      const naturalH = inner.offsetHeight;
+      const scale = naturalH > availH ? Math.max(0.5, availH / naturalH) : 1;
+      inner.style.width = (availW / scale) + 'px';
+      inner.style.height = (availH / scale) + 'px';
+      inner.style.transformOrigin = 'top left';
+      inner.style.transform = scale < 1 ? 'scale(' + scale + ')' : 'none';
+    };
+    fitRef.current = fit;
+    fit();
+    const ro = new ResizeObserver(() => fit());
+    if (fitOuterRef.current) ro.observe(fitOuterRef.current);
+    window.addEventListener('resize', fit);
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => fit());
+    return () => { ro.disconnect(); window.removeEventListener('resize', fit); };
+  }, [isAuthenticated]);
+
+  useEffect(() => { fitRef.current(); });
+
   const openFnbForSession = (activeSession: any) => {
     const parsedCart: any[] = [];
     if (activeSession.fnb_items && typeof activeSession.fnb_items === 'string') {
@@ -177,6 +240,11 @@ export default function GamerarenaMasterERP() {
     setModal({ type: 'fnb', session: activeSession, originalCart: JSON.parse(JSON.stringify(parsedCart)) });
   };
 
+  const openCollect = (session: any, total: number, paid: number, pending: number) => {
+    setCollectAmount(pending); setCollectMethod('Cash');
+    setModal({ type: 'collect', session, total, paid, pending });
+  };
+
   const triggerCheckoutModalFromRef = (activeSession: any) => {
     const holdSessions = sessionsRef.current.filter(s => s.status === 'Hold' && s.method === `LinkedTo:${activeSession.id}`);
     const holdNames = holdSessions.map(h => h.system).join(', ');
@@ -187,14 +255,33 @@ export default function GamerarenaMasterERP() {
 
     const prevDue = balancesRef.current[activeSession.customer] || 0;
     const totalWithKhata = grandTotal + prevDue;
+    const advCash = [...holdSessions, activeSession].reduce((sum, x) => sum + Number(x.paid_cash || 0), 0);
+    const advUPI = [...holdSessions, activeSession].reduce((sum, x) => sum + Number(x.paid_upi || 0), 0);
+    const advTotal = advCash + advUPI;
 
     let cGaming = 0; let cFnb = 0;
+    const fnbCounts: Record<string, number> = {};
     [...holdSessions, activeSession].forEach(s => {
        cGaming += Number(s.total || 0); 
        cFnb += Number(s.fnb_total || 0);
-    });
 
-    setManualTotal(totalWithKhata); 
+       if (s.fnb_items && typeof s.fnb_items === 'string') {
+          const cleanedItems = s.fnb_items.replace(/\[\]\s*\|?/g, '').trim();
+          if (cleanedItems) {
+            const itemList = cleanedItems.split('|').map((st: string) => st.trim()).filter(Boolean);
+            itemList.forEach((itemStr: string) => {
+               const pureName = itemStr.replace(/^(\d+x\s*)+/, '').trim();
+               const qtyMatch = itemStr.match(/^(\d+)x/);
+               const qty = qtyMatch ? parseInt(qtyMatch[1]) : 1;
+               fnbCounts[pureName] = (fnbCounts[pureName] || 0) + qty;
+            });
+          }
+       }
+    });
+    const aggregatedFnb: string[] = Object.entries(fnbCounts).map(([name, qty]) => `${qty}x ${name}`);
+
+    setManualTotal(Math.max(0, totalWithKhata - advTotal));
+    setKhataName(isFullName(activeSession.customer) || String(activeSession.customer || '').toLowerCase() === 'guest' ? (isFullName(activeSession.customer) ? activeSession.customer : '') : activeSession.customer);
     setPayMethod('Cash');
     setSplitCash(0);
     setUseKhata(false);
@@ -202,7 +289,7 @@ export default function GamerarenaMasterERP() {
     setCheckoutUPI(''); 
     setUseMembership(false); 
     setSelectedMemberId(''); 
-    setModal({ type: 'checkout', session: activeSession, grandTotal, holdTotal, holdNames, combinedFnbTotal: cFnb, combinedGamingTotal: cGaming, prevDue }); 
+    setModal({ type: 'checkout', session: activeSession, grandTotal, holdTotal, holdNames, combinedFnbTotal: cFnb, combinedGamingTotal: cGaming, aggregatedFnb, prevDue, advCash, advUPI, advTotal }); 
   };
 
   useEffect(() => {
@@ -292,8 +379,23 @@ export default function GamerarenaMasterERP() {
        if (timeLeftMins <= 5.05 && timeLeftMins > 0 && !notifiedRef.current.has(s.id)) {
          notifiedRef.current.add(s.id); playAlertSound();
        }
+       // 🟢 OVERDUE: double-beep the moment time is up, then again every 3 minutes until extended or checked out.
+       if (timeLeftMins <= 0) {
+         const lastBeep = overdueAlertRef.current[s.id] || 0;
+         if (currentTime.getTime() - lastBeep >= 180000) {
+           overdueAlertRef.current[s.id] = currentTime.getTime();
+           playAlertSound(); setTimeout(playAlertSound, 350);
+         }
+       } else {
+         delete overdueAlertRef.current[s.id];
+       }
     });
   }, [currentTime, sessions]);
+
+  // Clear the "paid upfront" boxes every time the check-in window opens.
+  useEffect(() => {
+    if (modal && modal.type === 'checkin') { setAdvAmount(''); setAdvMethod('Cash'); }
+  }, [modal?.type]);
 
   async function fetchSessions() {
     const { data: activeData } = await supabase.from('sales').select('*').in('status', ['Active', 'Hold', 'Reserved']);
@@ -343,9 +445,19 @@ export default function GamerarenaMasterERP() {
   const handleCheckIn = async () => {
     if (isProcessing) return; setIsProcessing(true);
     const finalPrice = getPrice(modal.sys.type, dur, extra);
-    const payload = { customer: name || 'Guest', system: modal.sys.id, duration: dur, total: finalPrice, status: (isBookingMode || modal.hasActive) ? 'Reserved' : 'Active', entry_time: format12Hour(time), date: getTodayString(), fnb_total: 0, method: 'Pending', fnb_items: "" };
-    await supabase.from('sales').insert([payload]);
-    setModal(null); setName(''); setDur(1); setExtra(0); await fetchSessions(); setIsProcessing(false);
+    const advance = Math.min(Math.max(0, Math.round(Number(advAmount) || 0)), finalPrice);
+    const payload: any = { customer: name || 'Guest', system: modal.sys.id, duration: dur, total: finalPrice, status: (isBookingMode || modal.hasActive) ? 'Reserved' : 'Active', entry_time: format12Hour(time), date: getTodayString(), fnb_total: 0, method: 'Pending', fnb_items: "" };
+    if (advance > 0) {
+      if (advMethod === 'UPI') payload.paid_upi = advance; else payload.paid_cash = advance;
+    }
+    const { error } = await supabase.from('sales').insert([payload]);
+    if (error) {
+      alert(advance > 0
+        ? "Could not save this with the upfront payment. Nothing was saved.\n\nPlease make sure the one-time database step (paid_cash / paid_upi columns) has been done."
+        : "Could not save this. Please try again.");
+      setIsProcessing(false); return;
+    }
+    setModal(null); setName(''); setDur(1); setExtra(0); setAdvAmount(''); setAdvMethod('Cash'); await fetchSessions(); setIsProcessing(false);
   };
 
   const handleStartReservation = async (id: number) => {
@@ -358,7 +470,36 @@ export default function GamerarenaMasterERP() {
   const handleCancelReservation = async (id: number) => {
     if (!window.confirm("Cancel this booking?")) return;
     if (isProcessing) return; setIsProcessing(true);
+    const booking = sessionsRef.current.find(x => x.id === id);
+    const adv = booking ? paidOf(booking) : 0;
+    if (booking && adv > 0) {
+      const giveBack = window.confirm(`This booking has ₹${adv} paid in advance.\n\nOK = Return the money to the customer\nCancel = Keep it as today's income`);
+      if (!giveBack) {
+        const kc = Number(booking.paid_cash || 0); const ku = Number(booking.paid_upi || 0);
+        const keptMethod = (kc > 0 && ku > 0) ? `Split|${kc}|${ku}` : (ku > 0 ? 'UPI' : 'Cash');
+        const { error } = await supabase.from('cafe_orders').insert({ date: getTodayString(), items: `[Retail] Booking advance kept: ${booking.customer}`, total_revenue: adv, total_cost: 0, profit: adv, method: keptMethod });
+        if (error) { alert("Could not record the kept advance, so the booking was NOT cancelled. Please try again."); setIsProcessing(false); return; }
+      }
+    }
     await supabase.from('sales').delete().eq('id', id);
+    await fetchSessions(); setIsProcessing(false);
+  };
+
+  const handleCollectPayment = async () => {
+    if (isProcessing || !modal || modal.type !== 'collect') return;
+    const amt = Math.round(Number(collectAmount) || 0);
+    if (amt <= 0) { alert("Please enter the amount received."); return; }
+    setIsProcessing(true);
+    const fresh = sessionsRef.current.find(x => x.id === modal.session.id) || modal.session;
+    const update: any = collectMethod === 'UPI'
+      ? { paid_upi: Number(fresh.paid_upi || 0) + amt }
+      : { paid_cash: Number(fresh.paid_cash || 0) + amt };
+    const { error } = await supabase.from('sales').update(update).eq('id', fresh.id);
+    if (error) {
+      alert("Could not save the payment. Nothing was changed.\n\nPlease make sure the one-time database step (paid_cash / paid_upi columns) has been done.");
+      setIsProcessing(false); return;
+    }
+    setModal(null); setCollectAmount(''); setCollectMethod('Cash');
     await fetchSessions(); setIsProcessing(false);
   };
 
@@ -399,32 +540,86 @@ export default function GamerarenaMasterERP() {
   };
 
   const handleCheckout = async () => {
-    if (isProcessing) return; setIsProcessing(true);
-    
-    const finalTotal = Number(manualTotal);
-    
-    let remCash = 0;
-    let remUPI = 0;
-    let newDueAmount = 0;
+    if (isProcessing) return;
 
-    if (useKhata) {
-        const cashReceived = Number(checkoutCash);
-        const upiReceived = Number(checkoutUPI);
-        const totalPaid = cashReceived + upiReceived;
-        newDueAmount = finalTotal - totalPaid;
-        remCash = cashReceived;
-        remUPI = upiReceived;
-    } else {
-        remCash = payMethod === 'Split Payment' ? splitCash : (payMethod === 'Cash' ? finalTotal : 0);
-        remUPI = payMethod === 'Split Payment' ? (finalTotal - splitCash) : (payMethod === 'UPI' ? finalTotal : 0);
-        newDueAmount = 0; 
-    }
-    
     const sessionsToClose = [...getHoldSessions(modal.session.id), modal.session];
-    const totalHoursPlayed = sessionsToClose.reduce((sum, s) => sum + Number(s.duration), 0);
-    
+    const prevDue = Number(modal.prevDue || 0);
+    const finalTotal = Math.max(0, Number(manualTotal) || 0);
+
+    // A NEW Khata needs the customer's full name (an existing Khata already has its name on file).
+    const originalName = String(modal.session.customer || '');
+    const typedName = String(khataName || '').trim();
+    const khataKey = (prevDue > 0 || isFullName(originalName)) ? originalName : (typedName || originalName);
+
+    // 1) Money received RIGHT NOW (separate from any advance already paid on the sessions)
+    let newCashNow = 0; let newUpiNow = 0; let newDueAmount = 0;
+    if (useKhata) {
+        let cashReceived = Math.max(0, Number(checkoutCash) || 0);
+        let upiReceived = Math.max(0, Number(checkoutUPI) || 0);
+        let change = cashReceived + upiReceived - finalTotal;
+        if (change > 0) {
+            const fromCash = Math.min(cashReceived, change); cashReceived -= fromCash; change -= fromCash;
+            upiReceived -= Math.min(upiReceived, change);
+        }
+        newCashNow = cashReceived; newUpiNow = upiReceived;
+        newDueAmount = Math.max(0, finalTotal - newCashNow - newUpiNow);
+    } else {
+        const splitC = Math.min(Math.max(0, Number(splitCash) || 0), finalTotal);
+        newCashNow = payMethod === 'Split Payment' ? splitC : (payMethod === 'Cash' ? finalTotal : 0);
+        newUpiNow = payMethod === 'Split Payment' ? (finalTotal - splitC) : (payMethod === 'UPI' ? finalTotal : 0);
+    }
+
+    if (newDueAmount > 0 && prevDue === 0 && !isFullName(khataKey)) {
+        alert("Pay Later (Khata) needs the customer's FULL name (first and last name).\n\nPlease type it in the Full Name box.");
+        return;
+    }
+
+    // 2) Work out where every rupee goes (nothing is saved yet)
+    const advCashTotal = sessionsToClose.reduce((sum, x) => sum + Number(x.paid_cash || 0), 0);
+    const advUpiTotal = sessionsToClose.reduce((sum, x) => sum + Number(x.paid_upi || 0), 0);
+    const advanceTotal = advCashTotal + advUpiTotal;
+
+    const expectedTotal = sessionsToClose.reduce((sum, x) => {
+        const gameCost = useMembership ? 0 : Number(x.total);
+        return sum + gameCost + Number(x.fnb_total || 0);
+    }, 0);
+
+    let remainingDifference = Math.max(0, expectedTotal + prevDue - advanceTotal) - finalTotal;
+    let poolCash = advCashTotal + newCashNow;
+    let poolUpi = advUpiTotal + newUpiNow;
+
+    const plan: any[] = [];
+    for (const x of sessionsToClose) {
+      let sGameTotal = useMembership ? 0 : Number(x.total);
+      if (remainingDifference > 0 && !useMembership) {
+          const applicableDiscount = Math.min(sGameTotal, remainingDifference);
+          sGameTotal -= applicableDiscount;
+          remainingDifference -= applicableDiscount;
+      } else if (remainingDifference < 0 && !useMembership) {
+          sGameTotal += Math.abs(remainingDifference);
+          remainingDifference = 0;
+      }
+      const sExpectedTotal = sGameTotal + Number(x.fnb_total || 0);
+      const thisCash = Math.min(sExpectedTotal, poolCash); poolCash -= thisCash;
+      const thisUPI = Math.min(sExpectedTotal - thisCash, poolUpi); poolUpi -= thisUPI;
+      plan.push({ x, sGameTotal, thisCash, thisUPI });
+    }
+
+    // Whatever is left over after paying for the sessions = money for the OLD due (counts as received today)
+    const leftover = poolCash + poolUpi;
+    const dueCollected = Math.min(leftover, prevDue);
+    const dueCash = Math.min(poolCash, dueCollected);
+    const dueUpi = dueCollected - dueCash;
+    const refundDue = leftover - dueCollected;   // customer paid more than needed -> give it back
+
+    if (refundDue > 0) {
+        if (!window.confirm(`The customer has paid ₹${refundDue} more than needed.\n\nReturn ₹${refundDue} to the customer, then press OK to close the session.`)) return;
+    }
+
+    setIsProcessing(true);
+
     let selectedMemberName = '';
-    
+    const totalHoursPlayed = sessionsToClose.reduce((sum, x) => sum + Number(x.duration), 0);
     if (useMembership && selectedMemberId) {
         const memberItem = cafeMenu.find(m => String(m.id) === selectedMemberId);
         if (memberItem) {
@@ -439,59 +634,46 @@ export default function GamerarenaMasterERP() {
         }
     }
 
-    const expectedTotal = sessionsToClose.reduce((sum, s) => {
-        const gameCost = useMembership ? 0 : Number(s.total); 
-        return sum + gameCost + Number(s.fnb_total || 0);
-    }, 0);
-    
-    let remainingDifference = (expectedTotal + modal.prevDue) - finalTotal;
-
-    for (const s of sessionsToClose) {
-      let sGameTotal = useMembership ? 0 : Number(s.total);
-      
-      if (remainingDifference > 0 && !useMembership) {
-          const applicableDiscount = Math.min(sGameTotal, remainingDifference);
-          sGameTotal -= applicableDiscount;
-          remainingDifference -= applicableDiscount;
-      } else if (remainingDifference < 0 && !useMembership) {
-          sGameTotal += Math.abs(remainingDifference);
-          remainingDifference = 0;
-      }
-
-      const sExpectedTotal = sGameTotal + Number(s.fnb_total || 0);
-      
-      let thisCash = Math.min(sExpectedTotal, remCash);
-      remCash -= thisCash;
-      let thisUPI = Math.min(sExpectedTotal - thisCash, remUPI);
-      remUPI -= thisUPI;
-      
+    // 3) Save
+    for (const item of plan) {
       let sMethodStr = '';
       if (useKhata && newDueAmount > 0) {
-         sMethodStr = `Split|${thisCash}|${thisUPI}`;
+         sMethodStr = `Split|${item.thisCash}|${item.thisUPI}`;
       } else {
-         if (thisCash > 0 && thisUPI > 0) sMethodStr = `Split|${thisCash}|${thisUPI}`;
-         else if (thisUPI > 0 && thisCash === 0) sMethodStr = 'UPI';
+         if (item.thisCash > 0 && item.thisUPI > 0) sMethodStr = `Split|${item.thisCash}|${item.thisUPI}`;
+         else if (item.thisUPI > 0 && item.thisCash === 0) sMethodStr = 'UPI';
          else sMethodStr = 'Cash';
       }
-
       if (useMembership && selectedMemberName) {
          sMethodStr = `Member[${selectedMemberName}] | ${sMethodStr}`;
       }
-
-      await supabase.from('sales').update({ status: 'Completed', method: sMethodStr, total: sGameTotal }).eq('id', s.id);
-      notifiedRef.current.delete(s.id);
+      const upd: any = { status: 'Completed', method: sMethodStr, total: item.sGameTotal };
+      if (khataKey !== originalName) upd.customer = khataKey;
+      await supabase.from('sales').update(upd).eq('id', item.x.id);
+      notifiedRef.current.delete(item.x.id);
     }
-    
+
+    // Old due paid today -> save it as money received today (shows in the Close Day report)
+    if (dueCollected > 0) {
+        const dueMethod = (dueCash > 0 && dueUpi > 0) ? `Split|${dueCash}|${dueUpi}` : (dueUpi > 0 ? 'UPI' : 'Cash');
+        await supabase.from('cafe_orders').insert({
+            date: getTodayString(),
+            items: `[Retail] Khata Paid: ${originalName}`,
+            total_revenue: dueCollected, total_cost: 0, profit: dueCollected,
+            method: dueMethod
+        });
+    }
+
     if (newDueAmount > 0) {
         await supabase.from('customer_balances').upsert({ 
-           customer_name: modal.session.customer, 
+           customer_name: khataKey, 
            due_amount: newDueAmount 
         }, { onConflict: 'customer_name' });
     } else {
-        await supabase.from('customer_balances').delete().eq('customer_name', modal.session.customer);
+        await supabase.from('customer_balances').delete().eq('customer_name', originalName);
     }
     
-    setModal(null); setPayMethod('Cash'); setSplitCash(0); setUseKhata(false); setCheckoutCash(''); setCheckoutUPI(''); setUseMembership(false); setSelectedMemberId('');
+    setModal(null); setPayMethod('Cash'); setSplitCash(0); setUseKhata(false); setCheckoutCash(''); setCheckoutUPI(''); setUseMembership(false); setSelectedMemberId(''); setKhataName('');
     await fetchSessions(); await fetchBalances(); await fetchInventory(); setIsProcessing(false);
   };
 
@@ -581,51 +763,58 @@ export default function GamerarenaMasterERP() {
 
   const generateKhataReport = async (customerName: string, dueAmount: number) => {
     setIsProcessing(true);
+    setKhataPayAmount('');
     
     const { data } = await supabase.from('sales')
       .select('*')
       .eq('customer', customerName)
       .eq('status', 'Completed')
       .order('id', { ascending: false })
-      .limit(10);
+      .limit(80);
+
+    // 1) Find sessions that were NOT fully paid when they were closed (newest first)
+    const candidates: any[] = [];
+    (data || []).forEach((sx: any) => {
+        const gameCost = Number(sx.total || 0);
+        const fnbCost = Number(sx.fnb_total || 0);
+        let expected = gameCost + fnbCost;
+        let mRaw = String(sx.method || '').trim();
+        if (mRaw.startsWith('Member[')) {
+            const splitIndex = mRaw.indexOf('] | ');
+            if (splitIndex !== -1) mRaw = mRaw.substring(splitIndex + 4).trim();
+            else mRaw = 'Cash';
+            expected = fnbCost;
+        }
+        let paid = 0;
+        if (mRaw.startsWith('Split|')) {
+            const parts = mRaw.split('|');
+            paid = Number(parts[1] || 0) + Number(parts[2] || 0);
+        } else if (mRaw === 'Cash' || mRaw === 'UPI') {
+            paid = expected;
+        }
+        if (expected > paid) candidates.push({ sx, shortfall: expected - paid });
+    });
+
+    // 2) The current balance is made of the newest unpaid sessions. Walk back until the balance is covered,
+    //    so sessions that were paid later are no longer listed.
+    let remaining = Number(dueAmount);
+    const lines: any[] = [];
+    for (const c of candidates) {
+        if (remaining <= 0) break;
+        const pending = Math.min(c.shortfall, remaining);
+        lines.push({ sx: c.sx, pending, shortfall: c.shortfall });
+        remaining -= pending;
+    }
+    lines.reverse();
 
     let text = `*📒 Gamerarena Khata / Pending Due*\n`;
     text += `*Gamer:* ${customerName}\n\n`;
 
-    const unpaidSessions: any[] = [];
-
-    if (data && data.length > 0) {
-        data.forEach(s => {
-            let gameCost = Number(s.total || 0);
-            let fnbCost = Number(s.fnb_total || 0);
-            let expected = gameCost + fnbCost;
-            
-            let mRaw = String(s.method || '').trim();
-            if (mRaw.startsWith('Member[')) {
-                const splitIndex = mRaw.indexOf('] | ');
-                if (splitIndex !== -1) mRaw = mRaw.substring(splitIndex + 4).trim();
-                else mRaw = 'Cash'; 
-                expected = fnbCost; 
-            }
-
-            let paid = 0;
-            if (mRaw.startsWith('Split|')) {
-                const parts = mRaw.split('|');
-                paid = Number(parts[1] || 0) + Number(parts[2] || 0);
-            } else if (mRaw === 'Cash' || mRaw === 'UPI') {
-                paid = expected;
-            }
-
-            if (expected > paid) {
-                unpaidSessions.push(s);
-            }
-        });
-    }
-
-    if (unpaidSessions.length > 0) {
-       text += `*Unpaid Sessions:*\n`;
-       unpaidSessions.reverse().forEach(s => {
-          let displayDate = String(s.date || '').replace(/[\u200E\u200F]/g, '');
+    if (lines.length > 0) {
+       text += `*Pending Sessions:*\n`;
+       lines.forEach(l => {
+          const sx = l.sx;
+          let displayDate = String(sx.date || '').replace(/[\u200E\u200F]/g, '');
           const parts = displayDate.split(/[-/]/);
           if (parts.length === 3) {
               const y = parseInt(parts[0], 10);
@@ -636,17 +825,17 @@ export default function GamerarenaMasterERP() {
                   displayDate = `${dObj.getDate()} ${dObj.toLocaleString('en-US', { month: 'short' })}`;
               }
           }
-          
-          const sessionDur = Number(s.duration || 0);
-          const gameCost = Number(s.total || 0);
-          const fnbCost = Number(s.fnb_total || 0);
-          
-          text += `${displayDate} | ${s.system} | ${sessionDur} Hrs | Gaming: ₹${gameCost}`;
+          const sessionDur = Number(sx.duration || 0);
+          const gameCost = Number(sx.total || 0);
+          const fnbCost = Number(sx.fnb_total || 0);
+          text += `${displayDate} | ${sx.system} | ${sessionDur} Hrs | Gaming: ₹${gameCost}`;
           if (fnbCost > 0) text += ` | F&B: ₹${fnbCost}`;
+          if (l.pending < l.shortfall || l.shortfall < gameCost + fnbCost) text += ` | Pending: ₹${l.pending}`;
           text += `\n`;
        });
-    } else {
-       text += `*Recent Context:*\nNo un-paid sessions found in recent history. Manual due applied.\n`;
+    }
+    if (remaining > 0) {
+       text += `${lines.length > 0 ? '' : '*Pending:*\n'}Earlier balance: ₹${remaining}\n`;
     }
     
     text += `\n*Total Pending Due: ₹${dueAmount}*\n`;
@@ -657,20 +846,29 @@ export default function GamerarenaMasterERP() {
 
   const handleSettleKhata = async () => {
     if (isProcessing || !khataReport) return;
+    const full = Number(khataReport.amount);
+    let pay = String(khataPayAmount).trim() === '' ? full : Math.round(Number(khataPayAmount));
+    if (!(pay > 0)) { alert("Please enter a valid amount."); return; }
+    if (pay > full) { alert(`The pending due is only ₹${full}. Please enter ₹${full} or less.`); return; }
     setIsProcessing(true);
     
-    await supabase.from('cafe_orders').insert({ 
+    const { error } = await supabase.from('cafe_orders').insert({ 
         date: getTodayString(), 
         items: `[Retail] Khata Paid: ${khataReport.name}`, 
-        total_revenue: khataReport.amount, 
+        total_revenue: pay, 
         total_cost: 0, 
-        profit: khataReport.amount, 
+        profit: pay, 
         method: khataSettleMethod 
     });
+    if (error) { alert("Could not save the payment. Nothing was changed."); setIsProcessing(false); return; }
     
-    await supabase.from('customer_balances').delete().eq('customer_name', khataReport.name);
+    if (pay >= full) {
+        await supabase.from('customer_balances').delete().eq('customer_name', khataReport.name);
+    } else {
+        await supabase.from('customer_balances').upsert({ customer_name: khataReport.name, due_amount: full - pay }, { onConflict: 'customer_name' });
+    }
 
-    setKhataReport(null);
+    setKhataReport(null); setKhataPayAmount('');
     await fetchBalances();
     setIsProcessing(false);
   };
@@ -733,7 +931,7 @@ export default function GamerarenaMasterERP() {
   const getEndOfDaySummary = async () => {
     setIsProcessing(true);
     const todayStr = getTodayString();
-    let eodCash = 0; let eodUPI = 0; let pcRev = 0; let ps5Rev = 0; let simRev = 0; let fnbRev = 0; let fnbProfit = 0; let miscRev = 0;
+    let eodCash = 0; let eodUPI = 0; let pcRev = 0; let ps5Rev = 0; let simRev = 0; let fnbRev = 0; let fnbProfit = 0; let miscRev = 0; let khataRev = 0;
 
     const { data: todaySales } = await supabase.from('sales').select('*').eq('date', todayStr).eq('status', 'Completed');
     if (todaySales) {
@@ -772,6 +970,7 @@ export default function GamerarenaMasterERP() {
 
          if (isRetail) {
              miscRev += Number(c.total_revenue || 0);
+             if (itemsStr.includes('Khata Paid')) khataRev += Number(c.total_revenue || 0);
          } else if (c.category !== 'Retail' && c.category !== 'Merch') {
              fnbRev += Number(c.total_revenue || 0);
              fnbProfit += isNaN(Number(c.profit)) ? (Number(c.total_revenue || 0) - Number(c.total_cost || 0)) : Number(c.profit);
@@ -790,23 +989,12 @@ export default function GamerarenaMasterERP() {
       });
     }
 
-    const cashWithdrawn = Math.floor(eodCash / 100) * 100;
-    const floatForward = eodCash - cashWithdrawn;
+    // 🟢 Close Day is READ-ONLY: it only shows today's earnings. It never saves or changes anything.
 
-    await supabase.from('daily_ledger').upsert({
-      date: todayStr,
-      gaming_revenue: pcRev + ps5Rev + simRev,
-      fnb_revenue: fnbRev,
-      misc_revenue: miscRev,
-      gross_total: pcRev + ps5Rev + simRev + fnbRev + miscRev,
-      cash_collected: eodCash,
-      cash_withdrawn: cashWithdrawn,
-      float_forward: floatForward,
-      upi_collected: eodUPI,
-      upi_status: 'Pending'
-    }, { onConflict: 'date' });
+    // Advance money sitting on sessions that are still open (not counted until they close)
+    const advHeld = sessionsRef.current.filter(x => ['Active', 'Reserved', 'Hold'].includes(x.status)).reduce((sum, x) => sum + paidOf(x), 0);
 
-    setModal({ type: 'close_day', eodCash, eodUPI, pcRev, ps5Rev, simRev, fnbRev, fnbProfit, miscRev });
+    setModal({ type: 'close_day', eodCash, eodUPI, pcRev, ps5Rev, simRev, fnbRev, fnbProfit, miscRev, khataRev, advHeld });
     setIsProcessing(false);
   };
 
@@ -884,7 +1072,8 @@ export default function GamerarenaMasterERP() {
             </div>
             
             {/* 🟢 SYSTEM CARDS GRID */}
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 w-full lg:flex-1 lg:min-h-0 lg:overflow-y-auto custom-scrollbar lg:pb-4">
+            <div ref={fitOuterRef} className="w-full lg:flex-1 lg:min-h-0 lg:overflow-hidden">
+            <div ref={fitInnerRef} className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 lg:gap-3 w-full lg:h-full">
               {SYSTEMS.map((sys, index) => {
                 const activeSession = activeOrReserved.find(a => a.system === sys.id && a.status === 'Active');
                 const upcomingBookings = activeOrReserved.filter(a => a.system === sys.id && a.status === 'Reserved').sort((a,b) => parse12HourToDate(a.entry_time, a.date).getTime() - parse12HourToDate(b.entry_time, b.date).getTime());
@@ -896,6 +1085,8 @@ export default function GamerarenaMasterERP() {
                 const fnbTotal = Number(activeSession?.fnb_total || 0);
                 const holdTotal = holdSessions.reduce((sum, h) => sum + Number(h.total) + Number(h.fnb_total || 0), 0);
                 const grandTotal = gamingTotal + fnbTotal + holdTotal;
+                const advPaid = activeSession ? paidOf(activeSession) + holdSessions.reduce((sum: number, h: any) => sum + paidOf(h), 0) : 0;
+                const pendingDue = Math.max(0, grandTotal - advPaid);
                 
                 const timerInfo = activeSession ? (() => {
                    const entryTimeStr = activeSession.entry_time;
@@ -913,9 +1104,9 @@ export default function GamerarenaMasterERP() {
                 const userDue = activeSession ? (balances[activeSession.customer] || 0) : 0;
 
                 return (
-                  <div key={sys.id} className={`flex flex-col p-4 rounded-2xl border transition-all duration-300 lg:h-full lg:overflow-y-auto custom-scrollbar bg-[#0B0E14] ${activeSession ? (isOverdue ? 'border-red-500/50 shadow-[0_0_15px_rgba(239,68,68,0.1)]' : 'border-[#00D0FF]/40') : 'border-[#1E293B] hover:border-[#2D3748]'}`}>
+                  <div key={sys.id} className={`flex flex-col p-4 lg:p-2.5 rounded-2xl border transition-all duration-300 lg:h-full min-w-0 bg-[#0B0E14] ${activeSession ? (isOverdue ? 'border-red-500/50 shadow-[0_0_15px_rgba(239,68,68,0.1)]' : 'border-[#00D0FF]/40') : 'border-[#1E293B] hover:border-[#2D3748]'}`}>
                     
-                    <div className="flex justify-between items-center mb-3 shrink-0">
+                    <div className="flex justify-between items-center mb-3 lg:mb-1.5 shrink-0">
                       <div className="flex items-center gap-2">
                         <div className={`p-2 rounded-lg ${activeSession ? (isOverdue ? 'bg-red-500/20 text-red-400' : 'bg-[#00D0FF]/20 text-[#00D0FF]') : 'bg-[#1A2235] text-gray-500'}`}><sys.icon size={16}/></div>
                         <h3 className={`text-base font-black tracking-wide ${activeSession ? 'text-white' : 'text-gray-400'}`}>
@@ -928,7 +1119,7 @@ export default function GamerarenaMasterERP() {
                     </div>
 
                     {activeSession ? (
-                      <div className="flex flex-col gap-3 lg:flex-1 lg:min-h-0">
+                      <div className="flex flex-col gap-3 lg:gap-1.5 lg:flex-1 lg:min-h-0">
                           <div className="flex justify-between items-start gap-2 shrink-0">
                              <div className="min-w-0 flex-1 flex flex-col justify-center">
                                 <p className="font-black text-white text-sm flex items-center gap-1.5">
@@ -941,12 +1132,12 @@ export default function GamerarenaMasterERP() {
                                 </div>
                              </div>
                              
-                             <div className={`text-base font-black bg-black/60 px-2.5 py-1.5 rounded-lg border shadow-sm tracking-wide whitespace-nowrap shrink-0 ${timerInfo?.color} ${isOverdue ? 'border-red-500/50' : 'border-[#00D0FF]/40'}`}>
+                             <div className={`text-base lg:text-sm font-black bg-black/60 px-2.5 py-1.5 lg:py-1 rounded-lg border shadow-sm tracking-wide whitespace-nowrap shrink-0 ${timerInfo?.color} ${isOverdue ? 'border-red-500/50' : 'border-[#00D0FF]/40'}`}>
                                  {timerInfo?.text}
                              </div>
                           </div>
                           
-                          <div className={`rounded-xl p-2 sm:p-3 border ${isOverdue ? 'bg-red-950/30 border-red-900/50' : 'bg-[#05070A]/50 border-[#1E293B]'} flex flex-col justify-between shrink-0`}>
+                          <div className={`rounded-xl p-2 sm:p-3 lg:p-2 border ${isOverdue ? 'bg-red-950/30 border-red-900/50' : 'bg-[#05070A]/50 border-[#1E293B]'} flex flex-col justify-between shrink-0`}>
                             <div className="space-y-1">
                                 {holdTotal > 0 && (
                                   <div className="flex justify-between items-center text-[10px] font-bold text-orange-400 bg-orange-500/10 px-2 py-1 rounded-lg">
@@ -957,25 +1148,35 @@ export default function GamerarenaMasterERP() {
                                   <span>Gaming Cost</span><span className="text-white">₹{gamingTotal}</span>
                                 </div>
                                 
-                                <button onClick={() => openFnbForSession(activeSession)} className="w-full flex justify-between items-center text-[11px] font-bold text-gray-400 hover:text-[#00D0FF] hover:bg-[#00D0FF]/10 px-1 py-1.5 rounded-lg transition-all cursor-pointer group">
+                                <button onClick={() => openFnbForSession(activeSession)} className="w-full flex justify-between items-center text-[11px] font-bold text-gray-400 hover:text-[#00D0FF] hover:bg-[#00D0FF]/10 px-1 py-1.5 lg:py-0.5 rounded-lg transition-all cursor-pointer group">
                                   <span className="flex items-center gap-1.5"><ShoppingCart size={14} className="group-hover:text-[#00D0FF]" /> Add F&B</span>
                                   <span className="text-white group-hover:text-[#00D0FF]">₹{fnbTotal}</span>
                                 </button>
+                                {advPaid > 0 && (
+                                  <div className="flex justify-between items-center text-[11px] font-bold text-emerald-400 px-1">
+                                    <span>Paid</span><span>₹{advPaid}{advPaid > grandTotal ? ` (return ₹${advPaid - grandTotal})` : ''}</span>
+                                  </div>
+                                )}
                             </div>
                             
-                            <div className={`flex justify-between items-center pt-2 mt-2 border-t ${isOverdue ? 'border-red-900/50' : 'border-[#1E293B]'}`}>
-                              <span className="text-[10px] uppercase tracking-widest text-gray-500 font-bold px-1">Total Due</span>
-                              <span className={`text-2xl sm:text-3xl font-black px-1 ${isOverdue ? 'text-red-400 drop-shadow-[0_0_8px_rgba(248,113,113,0.8)]' : 'text-[#00D0FF] drop-shadow-[0_0_8px_rgba(0,208,255,0.8)]'}`}>₹{grandTotal}</span>
+                            <div className={`flex justify-between items-center pt-2 mt-2 lg:pt-1 lg:mt-1 border-t ${isOverdue ? 'border-red-900/50' : 'border-[#1E293B]'}`}>
+                              <span className="flex items-center gap-2 px-1">
+                                <span className="text-[10px] uppercase tracking-widest text-gray-500 font-bold">{advPaid > 0 ? (pendingDue === 0 ? 'Paid in Full' : 'Pending') : 'Total Due'}</span>
+                                {pendingDue > 0 && (
+                                  <button onClick={() => openCollect(activeSession, grandTotal, advPaid, pendingDue)} className="text-[9px] font-black uppercase bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 px-1.5 py-0.5 rounded hover:bg-emerald-500 hover:text-black transition-all" title="Record a payment received now">+ Collect</button>
+                                )}
+                              </span>
+                              <span className={`text-2xl sm:text-3xl lg:text-2xl font-black px-1 ${(advPaid > 0 && pendingDue === 0) ? 'text-emerald-400 drop-shadow-[0_0_8px_rgba(52,211,153,0.8)]' : isOverdue ? 'text-red-400 drop-shadow-[0_0_8px_rgba(248,113,113,0.8)]' : 'text-[#00D0FF] drop-shadow-[0_0_8px_rgba(0,208,255,0.8)]'}`}>₹{pendingDue}</span>
                             </div>
                           </div>
 
-                          <div className="flex flex-col gap-2 shrink-0 mt-auto pt-2">
-                            <button onClick={() => triggerCheckoutModalFromRef(activeSession)} className={`w-full text-black py-2 rounded-xl font-black text-xs sm:text-sm transition-all ${isOverdue ? 'bg-red-500 hover:bg-white' : 'bg-[#00D0FF] hover:bg-white'}`}>
+                          <div className="flex flex-col gap-2 lg:gap-1 shrink-0 mt-auto pt-2 lg:pt-1">
+                            <button onClick={() => triggerCheckoutModalFromRef(activeSession)} className={`w-full text-black py-2 lg:py-1.5 rounded-xl font-black text-xs sm:text-sm transition-all ${isOverdue ? 'bg-red-500 hover:bg-white' : 'bg-[#00D0FF] hover:bg-white'}`}>
                                Checkout & Pay <kbd className="hidden lg:inline-block ml-1 px-1.5 py-0.5 bg-black/20 border border-black/30 rounded text-[9px] font-mono">⇧{index + 1}</kbd>
                             </button>
                             
-                            <div className="grid grid-cols-3 gap-2">
-                               <button onClick={() => { setTransferTargetSysId(''); setMigrateDur(1); setMigrateExtra(0); setModal({ type: 'transfer', session: activeSession }); }} className="bg-[#1A2235] hover:bg-white hover:text-black text-gray-400 py-1.5 rounded-lg border border-[#2D3748] transition-all flex justify-center items-center" title="Transfer"><ArrowRightLeft size={14}/></button>
+                            <div className="grid grid-cols-3 gap-2 lg:gap-1">
+                               <button onClick={() => { setTransferTargetSysId(''); setMigrateDur(1); setMigrateExtra(0); setModal({ type: 'transfer', session: activeSession }); }} className="bg-[#1A2235] hover:bg-white hover:text-black text-gray-400 py-1.5 lg:py-1 rounded-lg border border-[#2D3748] transition-all flex justify-center items-center" title="Transfer"><ArrowRightLeft size={14}/></button>
                                
                                <button onClick={() => { 
                                    setEditName(activeSession.customer); 
@@ -983,12 +1184,12 @@ export default function GamerarenaMasterERP() {
                                    setExtra(getExtraFromTotal(sys.type, activeSession.duration, Number(activeSession.total))); 
                                    setEditTime24(`${String(parse12HourToDate(activeSession.entry_time, activeSession.date).getHours()).padStart(2,'0')}:${String(parse12HourToDate(activeSession.entry_time, activeSession.date).getMinutes()).padStart(2,'0')}`);
                                    setModal({ type: 'edit_setup', session: activeSession, sys }); 
-                               }} className="bg-[#1A2235] hover:text-[#00D0FF] hover:border-[#00D0FF] text-gray-400 py-1.5 rounded-lg border border-[#2D3748] transition-all flex justify-center items-center" title="Edit Details"><Edit2 size={14}/></button>
+                               }} className="bg-[#1A2235] hover:text-[#00D0FF] hover:border-[#00D0FF] text-gray-400 py-1.5 lg:py-1 rounded-lg border border-[#2D3748] transition-all flex justify-center items-center" title="Edit Details"><Edit2 size={14}/></button>
 
-                               <button onClick={() => { setExtendDur(0.5); setEditExtra(getExtraFromTotal(sys.type, activeSession.duration, Number(activeSession.total))); setModal({ type: 'extend', session: activeSession, sys }); }} className="bg-[#1A2235] hover:text-[#00D0FF] hover:border-[#00D0FF] text-gray-400 py-1.5 rounded-lg border border-[#2D3748] transition-all flex justify-center items-center" title="Adjust Time"><Clock size={14}/></button>
+                               <button onClick={() => { setExtendDur(0.5); setEditExtra(getExtraFromTotal(sys.type, activeSession.duration, Number(activeSession.total))); setModal({ type: 'extend', session: activeSession, sys }); }} className="bg-[#1A2235] hover:text-[#00D0FF] hover:border-[#00D0FF] text-gray-400 py-1.5 lg:py-1 rounded-lg border border-[#2D3748] transition-all flex justify-center items-center" title="Adjust Time"><Clock size={14}/></button>
                             </div>
 
-                            <button onClick={() => { setIsBookingMode(true); setName(''); setDur(1); setExtra(0); setModal({ type: 'checkin', sys, hasActive: true }); }} className="w-full py-1.5 rounded-lg text-[9px] font-bold uppercase tracking-widest text-yellow-500 bg-yellow-500/5 hover:bg-yellow-500/10 border border-yellow-500/10 transition-all flex items-center justify-center gap-1.5 mt-1"><Plus size={10}/> Future Booking</button>
+                            <button onClick={() => { setIsBookingMode(true); setName(''); setDur(1); setExtra(0); setModal({ type: 'checkin', sys, hasActive: true }); }} className="w-full py-1.5 lg:py-1 rounded-lg text-[9px] font-bold uppercase tracking-widest text-yellow-500 bg-yellow-500/5 hover:bg-yellow-500/10 border border-yellow-500/10 transition-all flex items-center justify-center gap-1.5 mt-1"><Plus size={10}/> Future Booking</button>
                           </div>
                       </div>
                     ) : (
@@ -1000,17 +1201,17 @@ export default function GamerarenaMasterERP() {
 
                     {/* 🟢 UPCOMING BOOKINGS */}
                     {upcomingBookings.length > 0 && (
-                      <div className={`mt-3 pt-3 border-t border-[#1E293B] space-y-2 shrink-0`}>
+                      <div className={`mt-3 pt-3 lg:mt-1.5 lg:pt-1.5 border-t border-[#1E293B] space-y-2 lg:space-y-1 shrink-0`}>
                         {!activeSession && <p className="text-[9px] text-gray-500 font-bold uppercase tracking-widest text-center">Upcoming Bookings</p>}
                         {upcomingBookings.map(booking => (
-                          <div key={booking.id} className="relative bg-[#1A2235] border border-[#2D3748] rounded-xl p-2.5 flex flex-col gap-2 min-w-0">
+                          <div key={booking.id} className="relative bg-[#1A2235] border border-[#2D3748] rounded-xl p-2.5 lg:p-1.5 flex flex-col lg:flex-row lg:items-center gap-2 min-w-0">
                              <div className="absolute left-0 top-0 bottom-0 w-1 bg-yellow-500 rounded-l-xl"></div>
-                             <div className="flex justify-between items-center pl-2 min-w-0">
+                             <div className="flex justify-between items-center pl-2 min-w-0 lg:flex-1">
                                 <span className="text-white text-[11px] font-bold truncate pr-1 flex-1 min-w-0"><User size={10} className="inline text-yellow-500 mb-0.5 mr-1"/>{booking.customer}</span>
-                                <div className="flex items-center gap-1 text-yellow-500 text-[10px] font-black shrink-0">{booking.entry_time} <span className="text-gray-500 font-normal">|</span> {booking.duration}h</div>
+                                <div className="flex items-center gap-1 text-yellow-500 text-[10px] font-black shrink-0">{paidOf(booking) > 0 && <span className="bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 px-1 rounded mr-1">Paid ₹{paidOf(booking)}</span>}{booking.entry_time} <span className="text-gray-500 font-normal">|</span> {booking.duration}h</div>
                              </div>
                              <div className="flex gap-2 pl-2 shrink-0">
-                                <button onClick={() => handleStartReservation(booking.id)} disabled={!!activeSession || isProcessing} className="flex-1 bg-yellow-500 text-black text-[10px] uppercase font-black py-1.5 rounded-lg hover:bg-yellow-400 disabled:opacity-20 disabled:cursor-not-allowed transition-all">Start</button>
+                                <button onClick={() => handleStartReservation(booking.id)} disabled={!!activeSession || isProcessing} className="flex-1 bg-yellow-500 text-black text-[10px] uppercase font-black py-1.5 lg:py-1 rounded-lg hover:bg-yellow-400 disabled:opacity-20 disabled:cursor-not-allowed transition-all">Start</button>
                                 <button onClick={() => handleCancelReservation(booking.id)} disabled={isProcessing} className="px-3 bg-[#0B0E14] text-gray-400 border border-[#2D3748] hover:text-red-500 hover:border-red-500 rounded-lg transition-all shrink-0" title="Cancel Booking"><X size={12}/></button>
                              </div>
                           </div>
@@ -1021,7 +1222,7 @@ export default function GamerarenaMasterERP() {
                 );
               })}
             </div>
-          </div>
+            </div>
         </div>
 
         {/* 🟢 SAFE MODAL OVERLAY */}
@@ -1041,6 +1242,7 @@ export default function GamerarenaMasterERP() {
                     {modal.type === 'close_day' && `End of Day Report`}
                     {modal.type === 'fnb' && (modal.isWalkin ? `Direct F&B Sale` : `Edit F&B Tab`)}
                     {modal.type === 'misc_income' && `Misc / Retail Income`}
+                    {modal.type === 'collect' && `Collect Payment`}
                     {modal.type === 'members_hub' && `Memberships Hub`}
                     {modal.type === 'khata_hub' && `Pending Dues (Khata)`}
                   </h2>
@@ -1157,7 +1359,7 @@ export default function GamerarenaMasterERP() {
                    </div>
                 ) : (
                    // 🟢 ALL OTHER STANDARD MODALS
-                   <div className="p-4 sm:p-6 w-full lg:max-h-[75vh] overflow-y-auto custom-scrollbar bg-[#05070A] rounded-b-2xl">
+                   <div className="p-4 sm:p-6 w-full lg:max-h-[80vh] overflow-y-auto custom-scrollbar bg-[#05070A] rounded-b-2xl">
                       
                       {modal.type === 'khata_hub' && (() => {
                          const dueCustomers = Object.entries(balances).filter(([name, amount]) => amount > 0);
@@ -1188,6 +1390,10 @@ export default function GamerarenaMasterERP() {
                                     
                                     <div className="pt-3 mt-3 border-t border-[#1E293B]">
                                        <label className="text-[10px] text-gray-500 font-bold uppercase ml-1">Settle Khata Balance</label>
+                                       <div className="flex items-center bg-[#0B0E14] mt-1.5 p-2 rounded-xl border border-[#2D3748] focus-within:border-emerald-500">
+                                          <div className="px-2 text-emerald-400 shrink-0"><IndianRupee size={16}/></div>
+                                          <input type="number" className="bg-transparent w-full font-bold text-base outline-none text-white" placeholder={`Full ₹${khataReport.amount} (or type a part payment)`} value={khataPayAmount} onChange={e => setKhataPayAmount(e.target.value)} />
+                                       </div>
                                        <div className="flex gap-2 mt-1.5">
                                           <select className="bg-[#0B0E14] p-3 text-sm rounded-xl border border-[#2D3748] focus:border-[#00D0FF] outline-none flex-1 font-bold" value={khataSettleMethod} onChange={e => setKhataSettleMethod(e.target.value)}>
                                              <option>Cash</option><option>UPI</option>
@@ -1284,9 +1490,9 @@ export default function GamerarenaMasterERP() {
                                    <span>Combined F&B:</span>
                                    <span className="font-bold text-white">₹{modal.combinedFnbTotal}</span>
                                  </div>
-                                 {aggregatedFnb.length > 0 && (
+                                 {modal.aggregatedFnb && modal.aggregatedFnb.length > 0 && (
                                    <div className="bg-[#1A2235] p-2 rounded-xl mt-2 text-[10px] text-[#00D0FF] font-bold space-y-1">
-                                     {aggregatedFnb.map((itemName: string, i: number) => (
+                                     {modal.aggregatedFnb.map((itemName: string, i: number) => (
                                         <div key={i} className="flex justify-between"><span className="truncate">{itemName}</span></div>
                                      ))}
                                    </div>
@@ -1300,10 +1506,10 @@ export default function GamerarenaMasterERP() {
                                        setUseMembership(e.target.checked);
                                        const prevDue = modal.prevDue;
                                        if (e.target.checked) {
-                                          const newTot = modal.combinedFnbTotal + prevDue;
+                                          const newTot = Math.max(0, modal.combinedFnbTotal + prevDue - (modal.advTotal || 0));
                                           setManualTotal(newTot);
                                        } else {
-                                          const newTot = modal.combinedGamingTotal + modal.combinedFnbTotal + prevDue;
+                                          const newTot = Math.max(0, modal.combinedGamingTotal + modal.combinedFnbTotal + prevDue - (modal.advTotal || 0));
                                           setManualTotal(newTot);
                                        }
                                    }} />
@@ -1344,7 +1550,17 @@ export default function GamerarenaMasterERP() {
                                    </div>
                                  )}
                                  <div>
-                                    <label className="text-[10px] text-gray-500 font-bold uppercase ml-1">Final Grand Total (Includes Due)</label>
+                                    {(modal.advTotal || 0) > 0 && (() => {
+                                        const baseDue = (useMembership ? modal.combinedFnbTotal : (modal.combinedGamingTotal + modal.combinedFnbTotal)) + modal.prevDue;
+                                        const returnAmt = Math.max(0, modal.advTotal - baseDue);
+                                        return (
+                                          <div className="mb-3 p-3 bg-emerald-500/10 border border-emerald-500/30 rounded-xl space-y-1">
+                                            <div className="flex justify-between items-center"><span className="text-xs text-emerald-400 font-bold uppercase tracking-widest">Already Paid</span><span className="text-emerald-400 font-black text-lg">₹{modal.advTotal}</span></div>
+                                            {returnAmt > 0 && <p className="text-xs text-orange-400 font-bold">Customer paid ₹{returnAmt} extra. Return it before closing.</p>}
+                                          </div>
+                                        );
+                                    })()}
+                                    <label className="text-[10px] text-gray-500 font-bold uppercase ml-1">{(modal.advTotal || 0) > 0 ? 'Pending To Collect (After Advance)' : 'Final Grand Total (Includes Due)'}</label>
                                     <div className="flex items-center bg-[#0B0E14] mt-1 p-2 rounded-xl border border-[#2D3748] focus-within:border-[#00D0FF]">
                                         <div className="px-3 text-[#00D0FF] shrink-0"><IndianRupee size={18}/></div>
                                         <input type="number" className="bg-transparent w-full font-black text-2xl outline-none text-white py-1" value={manualTotal} onChange={e => setManualTotal(e.target.value)} />
@@ -1364,6 +1580,12 @@ export default function GamerarenaMasterERP() {
 
                                  {useKhata ? (
                                     <div className="grid grid-cols-2 gap-3 mt-4">
+                                       {(modal.prevDue || 0) === 0 && !isFullName(modal.session.customer) && (
+                                         <div className="col-span-2">
+                                           <label className="text-[10px] text-orange-400 font-bold uppercase ml-1">Full Name (Required for Khata)</label>
+                                           <input type="text" className="w-full mt-1 p-3 text-sm bg-[#0B0E14] rounded-xl border border-orange-500/50 focus:border-orange-400 outline-none font-bold" placeholder="First name and last name" value={khataName} onChange={e => setKhataName(e.target.value)} />
+                                         </div>
+                                       )}
                                        <div>
                                          <label className="text-[10px] text-gray-500 font-bold uppercase ml-1">Cash Received</label>
                                          <input type="number" className="w-full mt-1 p-3 text-sm bg-[#0B0E14] rounded-xl border border-[#2D3748] focus:border-emerald-500 outline-none font-bold" value={checkoutCash} onChange={e => setCheckoutCash(e.target.value)} placeholder="0" />
@@ -1398,8 +1620,8 @@ export default function GamerarenaMasterERP() {
                                  )}
                              </div>
                              
-                             <button onClick={handleCheckout} disabled={isProcessing || (useMembership && !selectedMemberId)} className="w-full bg-[#EF4444] text-white py-3.5 rounded-xl font-black text-sm disabled:opacity-50 hover:bg-red-600 transition-all shadow-[0_0_15px_rgba(239,68,68,0.3)] mt-2">
-                               {isProcessing ? 'Processing...' : 'Confirm & Close'}
+                             <button onClick={handleCheckout} disabled={isProcessing || (useMembership && !selectedMemberId)} className="w-full sticky bottom-0 z-10 ring-8 ring-[#05070A] bg-[#EF4444] text-white py-3.5 rounded-xl font-black text-sm disabled:opacity-50 hover:bg-red-600 transition-all shadow-[0_0_15px_rgba(239,68,68,0.3)] mt-2">
+                               {isProcessing ? 'Processing...' : (Number(manualTotal) === 0 && (modal.advTotal || 0) > 0 ? 'Close Session (Fully Paid)' : 'Confirm & Close')}
                              </button>
                            </div>
                          );
@@ -1443,13 +1665,54 @@ export default function GamerarenaMasterERP() {
                               </div>
                             </div>
                           )}
+                          <div>
+                            <label className="text-[10px] text-emerald-400 font-bold uppercase ml-1">Paid Upfront (Optional)</label>
+                            <div className="flex gap-2 mt-1">
+                              <div className="flex items-center bg-[#0B0E14] rounded-xl border border-[#2D3748] focus-within:border-emerald-500 flex-1 min-w-0 px-3">
+                                <span className="text-emerald-400 shrink-0"><IndianRupee size={16}/></span>
+                                <input type="number" className="bg-transparent w-full font-bold text-base outline-none text-white py-3 pl-2" placeholder="0" value={advAmount} onChange={e => setAdvAmount(e.target.value)} />
+                              </div>
+                              <select className="bg-[#0B0E14] p-3 text-sm rounded-xl border border-[#2D3748] outline-none font-bold" value={advMethod} onChange={e => setAdvMethod(e.target.value)}>
+                                <option>Cash</option><option>UPI</option>
+                              </select>
+                              <button type="button" onClick={() => setAdvAmount(getPrice(modal.sys.type, dur, extra))} className="px-3 bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 rounded-xl text-xs font-black hover:bg-emerald-500 hover:text-black transition-all">Full</button>
+                            </div>
+                          </div>
+
 
                           <div className="pt-4 border-t border-[#1E293B]">
                             <div className="flex justify-between text-gray-400 mb-3 text-sm"><span>Est Cost:</span><span className="font-black text-white text-lg">₹{getPrice(modal.sys.type, dur, extra)}</span></div>
-                            <button onClick={handleCheckIn} disabled={isProcessing || ((isBookingMode || modal.hasActive) && !name)} className={`w-full text-black py-3.5 rounded-xl font-black text-sm disabled:opacity-50 transition-all ${(isBookingMode || modal.hasActive) ? 'bg-yellow-500 hover:bg-yellow-400 shadow-[0_0_15px_rgba(234,179,8,0.2)]' : 'bg-[#00D0FF] hover:bg-white shadow-[0_0_15px_rgba(0,208,255,0.2)]'}`}>
+                            <button onClick={handleCheckIn} disabled={isProcessing || ((isBookingMode || modal.hasActive) && !name)} className={`w-full sticky bottom-0 z-10 ring-8 ring-[#05070A] text-black py-3.5 rounded-xl font-black text-sm disabled:opacity-50 transition-all ${(isBookingMode || modal.hasActive) ? 'bg-yellow-500 hover:bg-yellow-400 shadow-[0_0_15px_rgba(234,179,8,0.2)]' : 'bg-[#00D0FF] hover:bg-white shadow-[0_0_15px_rgba(0,208,255,0.2)]'}`}>
                               {isProcessing ? 'Processing...' : ((isBookingMode || modal.hasActive) ? 'Lock Reservation' : 'Start Session')}
                             </button>
                           </div>
+                        </div>
+                      )}
+
+                      {modal.type === 'collect' && (
+                        <div className="space-y-4 pb-4">
+                          <div className="bg-[#0B0E14] border border-[#2D3748] p-4 rounded-2xl text-sm space-y-2">
+                            <div className="flex justify-between"><span className="text-gray-400">Customer</span><span className="font-bold text-white truncate pl-2">{modal.session.customer}</span></div>
+                            <div className="flex justify-between"><span className="text-gray-400">Bill so far</span><span className="font-bold text-white">₹{modal.total}</span></div>
+                            <div className="flex justify-between"><span className="text-gray-400">Paid already</span><span className="font-bold text-emerald-400">₹{modal.paid}</span></div>
+                            <div className="flex justify-between items-center border-t border-[#1E293B] pt-2"><span className="text-gray-400">Pending</span><span className="font-black text-[#00D0FF] text-xl">₹{modal.pending}</span></div>
+                          </div>
+                          <div>
+                            <label className="text-[10px] text-gray-500 font-bold uppercase ml-1">Amount Received Now</label>
+                            <div className="flex items-center bg-[#0B0E14] mt-1 p-2 rounded-xl border border-[#2D3748] focus-within:border-emerald-500">
+                              <div className="px-3 text-emerald-400 shrink-0"><IndianRupee size={18}/></div>
+                              <input type="number" className="bg-transparent w-full font-black text-2xl outline-none text-white py-1" value={collectAmount} onChange={e => setCollectAmount(e.target.value)} />
+                            </div>
+                          </div>
+                          <div>
+                            <label className="text-[10px] text-gray-500 font-bold uppercase ml-1">Paid By</label>
+                            <select className="w-full mt-1 p-3 text-sm bg-[#0B0E14] rounded-xl border border-[#2D3748] outline-none" value={collectMethod} onChange={e => setCollectMethod(e.target.value)}>
+                              <option>Cash</option><option>UPI</option>
+                            </select>
+                          </div>
+                          <button onClick={handleCollectPayment} disabled={isProcessing} className="w-full sticky bottom-0 z-10 ring-8 ring-[#05070A] bg-emerald-500 text-black py-3.5 rounded-xl font-black text-sm disabled:opacity-50 hover:bg-emerald-400 transition-all">
+                            {isProcessing ? 'Saving...' : 'Record Payment'}
+                          </button>
                         </div>
                       )}
 
@@ -1482,7 +1745,7 @@ export default function GamerarenaMasterERP() {
                               </div>
                             )}
                             <div className="pt-4 border-t border-[#1E293B]">
-                               <button onClick={handleAddMiscIncome} disabled={isProcessing || !miscAmount || !miscDesc} className="w-full bg-purple-500 text-white py-3.5 rounded-xl font-black text-sm hover:bg-purple-400 transition-all shadow-[0_0_15px_rgba(168,85,247,0.3)]">
+                               <button onClick={handleAddMiscIncome} disabled={isProcessing || !miscAmount || !miscDesc} className="w-full sticky bottom-0 z-10 ring-8 ring-[#05070A] bg-purple-500 text-white py-3.5 rounded-xl font-black text-sm hover:bg-purple-400 transition-all shadow-[0_0_15px_rgba(168,85,247,0.3)]">
                                  Log Income
                                </button>
                             </div>
@@ -1498,7 +1761,9 @@ export default function GamerarenaMasterERP() {
                           reportText += `b. UPI -  ${formatINR(modal.eodUPI)}\n`;
                           reportText += `c. F&B sale - ${formatINR(modal.fnbRev)}\n`;
                           reportText += `d. F&B profit- ${formatINR(cleanFnbProfit)}\n`;
-                          if (modal.miscRev > 0) reportText += `e. Retail/Misc - ${formatINR(modal.miscRev)}\n`;
+                          const miscOnly = modal.miscRev - (modal.khataRev || 0);
+                          if (miscOnly > 0) reportText += `e. Retail/Misc - ${formatINR(miscOnly)}\n`;
+                          if ((modal.khataRev || 0) > 0) reportText += `${miscOnly > 0 ? 'f' : 'e'}. Old dues collected - ${formatINR(modal.khataRev)}\n`;
                           
                           reportText += `\n${modal.miscRev > 0 ? 'A+B-C+D(Misc)' : 'A+B-C+D'} = Total Net - ${formatINR(finalTotal)}\n\n`;
                           reportText += `Breakup:\n`;
@@ -1511,6 +1776,11 @@ export default function GamerarenaMasterERP() {
                                <div className="bg-[#0B0E14] border border-[#2D3748] p-4 sm:p-5 rounded-2xl font-mono text-xs sm:text-sm text-gray-300 whitespace-pre-wrap break-words">
                                   {reportText}
                                </div>
+                               {(modal.advHeld || 0) > 0 && (
+                                 <div className="bg-orange-500/10 border border-orange-500/30 text-orange-400 text-xs font-bold p-3 rounded-xl">
+                                   ₹{modal.advHeld} advance is being held on sessions that are still open. It will be counted on the day those sessions close.
+                                 </div>
+                               )}
 
                                <div className="grid grid-cols-2 gap-3 sm:gap-4 pt-2">
                                  <button onClick={() => setModal(null)} className="w-full bg-[#1A2235] text-gray-400 border border-[#2D3748] py-3.5 sm:py-4 rounded-xl font-bold hover:text-white transition-all text-xs sm:text-sm">Dismiss</button>
@@ -1563,7 +1833,7 @@ export default function GamerarenaMasterERP() {
                               <span>Recalculated Cost:</span>
                               <span className="font-black text-[#00D0FF] text-lg">₹{getPrice(modal.sys.type, dur, extra)}</span>
                             </div>
-                            <button onClick={handleEditSetup} disabled={isProcessing || !editName} className="w-full bg-[#00D0FF] text-black py-3.5 rounded-xl font-black text-sm disabled:opacity-50 hover:bg-white transition-all shadow-[0_0_15px_rgba(0,208,255,0.2)]">Save Corrections</button>
+                            <button onClick={handleEditSetup} disabled={isProcessing || !editName} className="w-full sticky bottom-0 z-10 ring-8 ring-[#05070A] bg-[#00D0FF] text-black py-3.5 rounded-xl font-black text-sm disabled:opacity-50 hover:bg-white transition-all shadow-[0_0_15px_rgba(0,208,255,0.2)]">Save Corrections</button>
                           </div>
                         </div>
                       )}
@@ -1625,7 +1895,7 @@ export default function GamerarenaMasterERP() {
                                     ₹{projectedTotal}
                                   </span>
                                 </div>
-                                <button onClick={handleExtend} disabled={isProcessing || extendDur === 0} className="w-full bg-[#00D0FF] text-black py-3.5 rounded-xl font-black text-sm disabled:opacity-50 hover:bg-white transition-all shadow-[0_0_15px_rgba(0,208,255,0.2)]">
+                                <button onClick={handleExtend} disabled={isProcessing || extendDur === 0} className="w-full sticky bottom-0 z-10 ring-8 ring-[#05070A] bg-[#00D0FF] text-black py-3.5 rounded-xl font-black text-sm disabled:opacity-50 hover:bg-white transition-all shadow-[0_0_15px_rgba(0,208,255,0.2)]">
                                   {extendDur >= 0 ? 'Confirm Extension' : 'Confirm Reduction'}
                                 </button>
                               </div>
@@ -1674,7 +1944,7 @@ export default function GamerarenaMasterERP() {
                               </div>
                             </div>
                           )}
-                          <button onClick={handleTransferConfirm} disabled={!transferTargetSysId || isProcessing} className="w-full bg-[#00D0FF] text-black py-3.5 rounded-xl font-black text-sm hover:bg-white transition-all shadow-[0_0_15px_rgba(0,208,255,0.2)] mt-2">Confirm Transfer</button>
+                          <button onClick={handleTransferConfirm} disabled={!transferTargetSysId || isProcessing} className="w-full sticky bottom-0 z-10 ring-8 ring-[#05070A] bg-[#00D0FF] text-black py-3.5 rounded-xl font-black text-sm hover:bg-white transition-all shadow-[0_0_15px_rgba(0,208,255,0.2)] mt-2">Confirm Transfer</button>
                         </div>
                       )}
                    </div>
