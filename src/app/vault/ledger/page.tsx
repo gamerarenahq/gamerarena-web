@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '../../supabaseClient';
 import { Lock, AlertCircle, CheckCircle2, Trash2, Plus, X, Monitor, Package, BarChart3, Building2 } from 'lucide-react';
 
@@ -255,6 +255,10 @@ export default function FinanceDashboard() {
   const [form, setForm] = useState<any>(blankForm());
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [showAdd, setShowAdd] = useState(true);
+  const [manageTab, setManageTab] = useState('Investments');
+  const [editKey, setEditKey] = useState<string | null>(null);
+  const [editVals, setEditVals] = useState<any>({});
+  const savingRef = useRef(false);
   const [today, setToday] = useState(IST.format(new Date()));
 
   const load = async () => {
@@ -344,7 +348,7 @@ export default function FinanceDashboard() {
   const oldProfit = cur.salesRec - cur.opexAll - cur.stockAll;
   const oldLifetime = life.salesRec - life.opexAll - life.stockAll;
 
-  const save = async () => {
+  const doSave = async () => {
     if (busy) return;
     const amt = num(form.amount);
     if (!form.date) { setMsg({ ok: false, text: 'Please choose a date.' }); return; }
@@ -352,13 +356,14 @@ export default function FinanceDashboard() {
     if (form.type === 'Investment' && !form.item.trim()) { setMsg({ ok: false, text: 'Please type what you bought.' }); return; }
     if (form.type === 'New loan' && !form.item.trim()) { setMsg({ ok: false, text: 'Please type the lender name.' }); return; }
     if (form.type !== 'Expense' && form.type !== 'Income' && form.type !== 'Investment' && form.type !== 'New loan' && form.method === 'Credit Card') { setMsg({ ok: false, text: 'Use Cash, UPI or Bank for this type.' }); return; }
+    if (looksDuplicate() && !window.confirm('This looks like an entry you already added (same name, amount and date). Save it again anyway?')) return;
     setBusy(true);
     let res: any;
     if (form.type === 'Investment') res = await supabase.from('investments').insert([{ item: form.item.trim(), category: form.invCategory, cost: amt, purchase_date: form.date, note: form.description || null }]);
     else if (form.type === 'New loan') res = await supabase.from('loans').insert([{ lender: form.item.trim(), principal: amt, start_date: form.date, purpose: form.description || null }]);
     else if (form.type === 'Income') res = await supabase.from('sales').insert([{ date: form.date, customer: form.description || 'Manual Income Entry', system: 'Manual', duration: 0, total: amt, fnb_total: 0, status: 'Completed', method: form.method }]);
     else {
-      const catMap: Record<string, string> = { 'Loan repayment': 'Loan Repayment', 'Card bill payment': 'Card Bill Payment', 'Drawings': 'Self Drawn', 'Deposit to bank': 'Deposit to Bank' };
+      const catMap: Record<string, string> = { 'Loan repayment': 'Loan Repayment', 'Card bill payment': 'Card Bill Payment', 'Drawings': 'Self Drawn', 'Deposit to bank': 'Deposit to Bank', 'Owner money in': 'Owner Capital In' };
       const category = form.type === 'Expense' ? form.category : catMap[form.type];
       res = await supabase.from('expenses').insert([{ expense_date: form.date, category, description: form.description || null, amount: amt, payment_method: form.method, status: form.type === 'Expense' ? form.status : 'Paid', supplier: form.supplier.trim() || null }]);
     }
@@ -367,6 +372,20 @@ export default function FinanceDashboard() {
     setMsg({ ok: true, text: 'Saved.' });
     setForm({ ...blankForm(), type: form.type, category: form.category, method: form.method, status: form.status, invCategory: form.invCategory });
     load();
+  };
+
+  const save = async () => {
+    if (savingRef.current) return;
+    savingRef.current = true;
+    try { await doSave(); } finally { savingRef.current = false; }
+  };
+
+  // Warn if the same investment or loan is already in the list
+  const looksDuplicate = (): boolean => {
+    const amt = num(form.amount);
+    if (form.type === 'Investment') return invs.some((i: any) => String(i.item).trim().toLowerCase() === form.item.trim().toLowerCase() && num(i.cost) === amt && i.purchase_date === form.date);
+    if (form.type === 'New loan') return loans.some((l: any) => String(l.lender).trim().toLowerCase() === form.item.trim().toLowerCase() && num(l.principal) === amt && l.start_date === form.date);
+    return false;
   };
 
   const removeExpense = async (id: any) => {
@@ -471,7 +490,7 @@ export default function FinanceDashboard() {
             <div className="flex justify-between items-center mb-3"><p className={LABEL}>Add entry</p><button onClick={() => setShowAdd(false)} className="text-gray-500 hover:text-white"><X size={16} /></button></div>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
               <select className={inputCls} value={form.type} onChange={(e: any) => setForm({ ...form, type: e.target.value })}>
-                {['Expense', 'Loan repayment', 'Card bill payment', 'Drawings', 'Deposit to bank', 'Investment', 'New loan', 'Income'].map((t) => <option key={t}>{t}</option>)}
+                {['Expense', 'Loan repayment', 'Card bill payment', 'Drawings', 'Owner money in', 'Deposit to bank', 'Investment', 'New loan', 'Income'].map((t) => <option key={t}>{t}</option>)}
               </select>
               {form.type === 'Expense' && <select className={inputCls} value={form.category} onChange={(e: any) => setForm({ ...form, category: e.target.value })}>{EXPENSE_CATS.map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}</select>}
               {form.type === 'Investment' && <select className={inputCls} value={form.invCategory} onChange={(e: any) => setForm({ ...form, invCategory: e.target.value })}>{['PS5', 'PC', 'Sim rig', 'Games (resale)', 'Other'].map((t) => <option key={t}>{t}</option>)}</select>}
@@ -490,6 +509,77 @@ export default function FinanceDashboard() {
           </div>
         )}
 
+        {/* MANAGE ENTRIES: edit or delete anything */}
+        <div className={CARD}>
+          <div className="flex flex-wrap justify-between items-center gap-2 mb-3">
+            <p className={LABEL}>Manage entries (edit or delete)</p>
+            <div className="flex flex-wrap gap-1.5">
+              {['Investments', 'Loans', 'Owner money', 'Expenses'].map((t) => (
+                <button key={t} onClick={() => { setManageTab(t); setEditKey(null); }} className={`px-3 py-1.5 rounded-lg text-[11px] font-black border ${manageTab === t ? 'bg-emerald-500 text-black border-emerald-500' : 'bg-[#0B0E14] text-gray-400 border-[#2D3748]'}`}>{t}</button>
+              ))}
+            </div>
+          </div>
+          {(() => {
+            const table = manageTab === 'Investments' ? 'investments' : manageTab === 'Loans' ? 'loans' : 'expenses';
+            const list = manageTab === 'Investments' ? invs : manageTab === 'Loans' ? loans
+              : manageTab === 'Owner money' ? exp.filter((e: any) => e.category === 'Owner Capital In')
+              : exp.slice().sort((a: any, b: any) => (String(b.expense_date) < String(a.expense_date) ? -1 : 1)).slice(0, 150);
+            const fields = MANAGE_FIELDS[table];
+            const total = list.reduce((s: number, r: any) => s + num(table === 'loans' ? r.principal : table === 'investments' ? r.cost : r.amount), 0);
+            const remove = async (r: any) => {
+              if (!window.confirm('Delete this entry? This cannot be undone.')) return;
+              const res: any = await supabase.from(table).delete().eq('id', r.id);
+              if (res && res.error) { alert('Not deleted: ' + res.error.message); return; }
+              load();
+            };
+            const saveEdit = async (r: any) => {
+              const upd: any = {};
+              fields.forEach((f) => { upd[f.key] = f.type === 'number' ? num(editVals[f.key]) : (editVals[f.key] ?? r[f.key]); });
+              const res: any = await supabase.from(table).update(upd).eq('id', r.id);
+              if (res && res.error) { alert('Not saved: ' + res.error.message); return; }
+              setEditKey(null); load();
+            };
+            if (list.length === 0) return <p className="text-sm text-gray-500 font-bold">Nothing here yet.</p>;
+            return (
+              <>
+                <p className="text-[11px] text-gray-500 font-bold mb-2">{list.length} entr{list.length === 1 ? 'y' : 'ies'} · total ₹{inr(total)}</p>
+                <div className="space-y-2 max-h-[480px] overflow-y-auto pr-1">
+                  {list.map((r: any) => {
+                    const key = `${table}:${r.id}`;
+                    if (editKey === key) return (
+                      <div key={key} className="bg-[#0B0E14] border border-emerald-500/40 rounded-xl p-3 grid grid-cols-2 md:grid-cols-3 gap-2">
+                        {fields.map((f) => (
+                          <label key={f.key} className="text-[10px] text-gray-500 font-black uppercase">{f.label}
+                            <input type={f.type} className="w-full mt-1 bg-[#121824] p-2 rounded-lg border border-[#2D3748] text-sm text-white font-bold normal-case outline-none" value={editVals[f.key] ?? (f.type === 'date' ? String(r[f.key] || '').slice(0, 10) : r[f.key] ?? '')} onChange={(e: any) => setEditVals({ ...editVals, [f.key]: e.target.value })} />
+                          </label>
+                        ))}
+                        <div className="col-span-2 md:col-span-3 flex gap-2 mt-1">
+                          <button onClick={() => saveEdit(r)} className="bg-emerald-500 text-black px-4 py-2 rounded-lg text-xs font-black">Save changes</button>
+                          <button onClick={() => setEditKey(null)} className="bg-[#1A2235] text-gray-300 px-4 py-2 rounded-lg text-xs font-black">Cancel</button>
+                        </div>
+                      </div>
+                    );
+                    const label = table === 'investments' ? `${r.item} · ${r.category || ''} · ${String(r.purchase_date || '').slice(0, 10)}`
+                      : table === 'loans' ? `${r.lender} · ${String(r.start_date || '').slice(0, 10)}${r.purpose ? ' · ' + r.purpose : ''}`
+                      : `${String(r.expense_date || '').slice(0, 10)} · ${r.category}${r.description ? ' · ' + r.description : ''} · ${r.payment_method || ''} · ${r.status || ''}`;
+                    const amount = table === 'loans' ? r.principal : table === 'investments' ? r.cost : r.amount;
+                    return (
+                      <div key={key} className="flex flex-wrap justify-between items-center gap-2 bg-[#0B0E14] border border-[#1E293B] rounded-xl px-3 py-2 text-xs font-bold">
+                        <span className="truncate">{label}</span>
+                        <div className="flex items-center gap-3">
+                          <span className="text-white">₹{inr(num(amount))}</span>
+                          <button onClick={() => { const v: any = {}; fields.forEach((f) => { v[f.key] = f.type === 'date' ? String(r[f.key] || '').slice(0, 10) : r[f.key]; }); setEditVals(v); setEditKey(key); }} className="text-[#00D0FF] hover:text-white">Edit</button>
+                          <button onClick={() => remove(r)} className="text-gray-500 hover:text-red-400"><Trash2 size={14} /></button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            );
+          })()}
+        </div>
+
         {/* PERIOD TILES */}
         <div className="grid grid-cols-2 xl:grid-cols-4 gap-3">
           {[
@@ -497,6 +587,7 @@ export default function FinanceDashboard() {
             { k: 'net', t: `Net profit · ${R.label}`, v: `₹${inr(cur.net)}`, c: cur.net >= 0 ? 'text-emerald-400' : 'text-red-400', s: `Gross − fixed, adhoc and other expenses ₹${inr(cur.opexAll)}. Excludes loans and drawings` },
             { k: 'hours', t: `Gaming hours · ${R.label}`, v: `${inr(cur.hours)} hrs`, c: 'text-white', s: `Gaming sales ₹${inr(cur.gamingSales)} (F&B excluded)` },
             { k: 'cash', t: 'Cash + bank now', v: `₹${inr(cashNow)}`, c: 'text-emerald-400', s: `9 Dec balance + movements since` },
+            { k: 'owner', t: 'Your money in (lifetime)', v: `₹${inr(exp.filter((e: any) => e.category === 'Owner Capital In').reduce((s: number, e: any) => s + num(e.amount), 0))}`, c: 'text-white', s: `Drawn by you ₹${inr(life.drawPaid)} · not profit` },
             { k: 'loan', t: 'Loans still owed', v: loans.length === 0 ? 'Not entered' : `₹${inr(Math.max(0, owed))}`, c: 'text-orange-400', s: loans.length === 0 ? 'Add your loan: Add entry → New loan' : `${borrowed > 0 ? Math.round((repaid / borrowed) * 100) : 0}% repaid · borrowed ₹${inr(borrowed)} − repaid ₹${inr(repaid)}` },
           ].map((x) => (
             <div key={x.k} className={CARD}>
@@ -618,6 +709,12 @@ export default function FinanceDashboard() {
     </div>
   );
 }
+
+const MANAGE_FIELDS: Record<string, { key: string; label: string; type: string }[]> = {
+  investments: [{ key: 'item', label: 'Item', type: 'text' }, { key: 'category', label: 'Category', type: 'text' }, { key: 'cost', label: 'Cost ₹', type: 'number' }, { key: 'purchase_date', label: 'Date', type: 'date' }],
+  loans: [{ key: 'lender', label: 'Lender', type: 'text' }, { key: 'principal', label: 'Amount ₹', type: 'number' }, { key: 'start_date', label: 'Date', type: 'date' }, { key: 'purpose', label: 'Purpose', type: 'text' }],
+  expenses: [{ key: 'expense_date', label: 'Date', type: 'date' }, { key: 'category', label: 'Category', type: 'text' }, { key: 'amount', label: 'Amount ₹', type: 'number' }, { key: 'payment_method', label: 'Paid by', type: 'text' }, { key: 'status', label: 'Status', type: 'text' }, { key: 'description', label: 'Note', type: 'text' }],
+};
 
 function expSum(exp: any[], a: string, b: string, cats: string[]): number {
   let t = 0;
