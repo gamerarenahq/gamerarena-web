@@ -259,7 +259,15 @@ export default function FinanceDashboard() {
   const [editKey, setEditKey] = useState<string | null>(null);
   const [editVals, setEditVals] = useState<any>({});
   const savingRef = useRef(false);
-  const paidTo = (name: string): number => exp.filter((e: any) => kindOf(e.category) === 'loan' && !isCard(e) && !isPending(e) && String(e.supplier || '').trim() === name).reduce((x: number, e: any) => x + num(e.amount), 0);
+  // The lender of a repayment: the Lender field if filled, otherwise the Note if it exactly matches a lender you entered
+  const lenderOf = (e: any): string => {
+    const sup = String(e.supplier || '').trim();
+    if (sup) return sup;
+    const desc = String(e.description || '').trim().toLowerCase();
+    const hit = loans.find((l: any) => String(l.lender || '').trim().toLowerCase() === desc);
+    return hit ? String(hit.lender).trim() : '';
+  };
+  const paidTo = (name: string): number => exp.filter((e: any) => kindOf(e.category) === 'loan' && !isCard(e) && !isPending(e) && lenderOf(e) === name).reduce((x: number, e: any) => x + num(e.amount), 0);
   const [logSearch, setLogSearch] = useState('');
   const [logCat, setLogCat] = useState('All');
   const [logLimit, setLogLimit] = useState(100);
@@ -571,7 +579,7 @@ export default function FinanceDashboard() {
                           <tr key={e.id} className="border-t border-[#1E293B]">
                             <td className="py-2.5 pr-3 text-gray-400">{dayOf(e, 'expense_date')}</td>
                             <td className="pr-3 text-white">{e.category}</td>
-                            <td className="pr-3 text-gray-300">{e.description || ''}{e.supplier ? <span className="text-gray-500"> · {e.supplier}</span> : null}</td>
+                            <td className="pr-3 text-gray-300">{e.description || ''}{lenderOf(e) ? <span className="text-gray-500"> · {lenderOf(e)}</span> : null}</td>
                             <td className="pr-3 text-right text-red-300">₹{inr(num(e.amount))}</td>
                             <td className="pr-3 text-gray-400">{e.payment_method || ''}</td>
                             <td className="pr-3"><span className={`px-2 py-0.5 rounded text-[10px] ${isCard(e) ? 'bg-orange-500/15 text-orange-300' : isPending(e) ? 'bg-orange-500/15 text-orange-300' : 'bg-emerald-500/15 text-emerald-300'}`}>{isCard(e) ? 'Card' : isPending(e) ? 'Pending' : 'Paid'}</span></td>
@@ -620,15 +628,15 @@ export default function FinanceDashboard() {
           <p className={LABEL}>Lenders · who you borrowed from</p>
           <p className="text-[11px] text-gray-500 font-bold mt-1 mb-3">Paid = loan repayments linked to this name. To link or change one, use Edit in the expense log and fill Lender.</p>
           {(() => {
-            const names = Array.from(new Set([...loans.map((l: any) => String(l.lender || '').trim()), ...exp.filter((e: any) => kindOf(e.category) === 'loan').map((e: any) => String(e.supplier || '').trim())].filter(Boolean))).sort();
+            const names = Array.from(new Set([...loans.map((l: any) => String(l.lender || '').trim()), ...exp.filter((e: any) => kindOf(e.category) === 'loan').map((e: any) => lenderOf(e))].filter(Boolean))).sort();
             const repays = exp.filter((e: any) => kindOf(e.category) === 'loan' && !isCard(e) && !isPending(e));
             const rows = names.map((n) => {
               const borrowed = loans.filter((l: any) => String(l.lender || '').trim() === n).reduce((x: number, l: any) => x + num(l.principal), 0);
-              const mine = repays.filter((e: any) => String(e.supplier || '').trim() === n);
+              const mine = repays.filter((e: any) => lenderOf(e) === n);
               const paid = mine.reduce((x: number, e: any) => x + num(e.amount), 0);
               return { n, borrowed, paid, owe: borrowed - paid, count: mine.length };
             });
-            const unassigned = repays.filter((e: any) => !String(e.supplier || '').trim()).reduce((x: number, e: any) => x + num(e.amount), 0);
+            const unassigned = repays.filter((e: any) => !lenderOf(e)).reduce((x: number, e: any) => x + num(e.amount), 0);
             const totalOwe = rows.reduce((x, r) => x + r.owe, 0);
             if (rows.length === 0) return <p className="text-sm text-orange-300 font-bold">No lenders yet. Add a loan with Add entry → New loan.</p>;
             return (
