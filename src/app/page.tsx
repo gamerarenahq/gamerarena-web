@@ -539,6 +539,20 @@ export default function GamerarenaMasterERP() {
     setModal(null); await fetchSessions(); setIsProcessing(false);
   };
 
+  // A first name is enough. A surname is asked for only when another customer already has the same first name.
+  const nameNeedsSurname = async (candidate: string): Promise<boolean> => {
+    const c = String(candidate || '').trim();
+    if (!c || isFullName(c)) return false;
+    const firstOf = (n: string) => String(n || '').trim().split(/\s+/)[0].toLowerCase();
+    const { data: sold } = await supabase.from('sales').select('customer').limit(10000);
+    const { data: bal } = await supabase.from('customer_balances').select('customer_name');
+    const names = [...(sold || []).map((r: any) => String(r.customer || '')), ...(bal || []).map((r: any) => String(r.customer_name || ''))];
+    return names.some((n) => {
+      const t = n.trim();
+      return t !== '' && t.toLowerCase() !== 'guest' && t.toLowerCase() !== c.toLowerCase() && firstOf(t) === firstOf(c);
+    });
+  };
+
   const handleCheckout = async () => {
     if (isProcessing) return;
 
@@ -570,8 +584,12 @@ export default function GamerarenaMasterERP() {
         newUpiNow = payMethod === 'Split Payment' ? (finalTotal - splitC) : (payMethod === 'UPI' ? finalTotal : 0);
     }
 
-    if (newDueAmount > 0 && prevDue === 0 && !isFullName(khataKey)) {
-        alert("Pay Later (Khata) needs the customer's FULL name (first and last name).\n\nPlease type it in the Full Name box.");
+    if (newDueAmount > 0 && prevDue === 0 && !String(khataKey || '').trim()) {
+        alert("Please type the customer's name for Khata.");
+        return;
+    }
+    if (newDueAmount > 0 && prevDue === 0 && await nameNeedsSurname(khataKey)) {
+        alert("Another customer already has this first name.\n\nPlease type the surname too (for example 'Rohan Patil') so the two Khata accounts stay separate.");
         return;
     }
 
@@ -1589,8 +1607,8 @@ export default function GamerarenaMasterERP() {
                                     <div className="grid grid-cols-2 gap-3 mt-4">
                                        {(modal.prevDue || 0) === 0 && !isFullName(modal.session.customer) && (
                                          <div className="col-span-2">
-                                           <label className="text-[10px] text-orange-400 font-bold uppercase ml-1">Full Name (Required for Khata)</label>
-                                           <input type="text" className="w-full mt-1 p-3 text-sm bg-[#0B0E14] rounded-xl border border-orange-500/50 focus:border-orange-400 outline-none font-bold" placeholder="First name and last name" value={khataName} onChange={e => setKhataName(e.target.value)} />
+                                           <label className="text-[10px] text-orange-400 font-bold uppercase ml-1">Name for Khata (first name is enough)</label>
+                                           <input type="text" className="w-full mt-1 p-3 text-sm bg-[#0B0E14] rounded-xl border border-orange-500/50 focus:border-orange-400 outline-none font-bold" placeholder="First name (add surname only if needed)" value={khataName} onChange={e => setKhataName(e.target.value)} />
                                          </div>
                                        )}
                                        <div>
