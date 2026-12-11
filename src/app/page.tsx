@@ -1291,7 +1291,7 @@ export default function GamerarenaMasterERP() {
                                  <button onClick={() => setCart(cart.filter(c => c.price > 0))} className="bg-red-500/10 text-red-500 hover:bg-red-500 hover:text-white px-2 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-widest transition-all border border-red-500/20 flex items-center gap-1 shrink-0"><Trash2 size={12}/> Clear Ghosts</button>
                               </div>
                             )}
-                            <div className="flex overflow-x-auto hide-scrollbar snap-x gap-2 w-full pb-1">
+                            <div className="flex flex-wrap gap-2 w-full pb-1">
                                {categories.map(cat => (
                                   <button key={cat} onClick={() => setFnbCategory(cat)} className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all shrink-0 snap-start ${fnbCategory === cat ? 'bg-[#00D0FF] text-black' : 'bg-[#1A2235] text-gray-400 hover:text-white border border-[#2D3748]'}`}>{cat}</button>
                                ))}
