@@ -180,7 +180,7 @@ async function fetchAll(table: string): Promise<{ rows: any[]; failed: boolean }
 
 
 function blankForm() {
-  return { type: 'Expense', category: EXPENSE_CATS[0].name, amount: '', date: '', description: '', method: 'Cash', status: 'Paid', supplier: '', item: '', invCategory: 'PS5' };
+  return { type: 'Expense', category: EXPENSE_CATS[0].name, amount: '', date: IST.format(new Date()), description: '', method: 'Cash', status: 'Paid', supplier: '', item: '', invCategory: 'PS5' };
 }
 
 const DOW = (d: string) => { const [y, m, dd] = d.split('-').map(Number); return new Date(Date.UTC(y, m - 1, dd)).getUTCDay(); };
