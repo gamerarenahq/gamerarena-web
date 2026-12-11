@@ -259,6 +259,9 @@ export default function FinanceDashboard() {
   const [editKey, setEditKey] = useState<string | null>(null);
   const [editVals, setEditVals] = useState<any>({});
   const savingRef = useRef(false);
+  const [balances, setBalances] = useState<any[]>([]);
+  const [bads, setBads] = useState<any[]>([]);
+  const [badOpen, setBadOpen] = useState(false);
   // The lender of a repayment: the Lender field if filled, otherwise the Note if it exactly matches a lender you entered
   const lenderOf = (e: any): string => {
     const sup = String(e.supplier || '').trim();
@@ -277,8 +280,8 @@ export default function FinanceDashboard() {
 
   const load = async () => {
     setBusy(true);
-    const [s, c, e, l, i] = await Promise.all([fetchAll('sales'), fetchAll('cafe_orders'), fetchAll('expenses'), fetchAll('loans'), fetchAll('investments')]);
-    setSales(s.rows); setCafe(c.rows); setExp(e.rows); setLoans(l.rows); setInvs(i.rows);
+    const [s, c, e, l, i, bal, bd] = await Promise.all([fetchAll('sales'), fetchAll('cafe_orders'), fetchAll('expenses'), fetchAll('loans'), fetchAll('investments'), fetchAll('customer_balances'), fetchAll('bad_debts')]);
+    setSales(s.rows); setCafe(c.rows); setExp(e.rows); setLoans(l.rows); setInvs(i.rows); setBalances(bal.rows); setBads(bd.failed ? [] : bd.rows);
     const f: string[] = [];
     if (s.failed) f.push('Sales'); if (c.failed) f.push('Counter sales'); if (e.failed) f.push('Expenses'); if (l.failed) f.push('Loans'); if (i.failed) f.push('Investments');
     setLoadFailed(f); setToday(IST.format(new Date())); setBusy(false);
@@ -409,6 +412,18 @@ export default function FinanceDashboard() {
     const res: any = await supabase.from('expenses').update(upd).eq('id', r.id);
     if (res && res.error) { alert('Not saved: ' + res.error.message); return; }
     setLogEdit(null); load();
+  };
+
+  const closeBad = async (name: string, amount: number) => {
+    if (busy) return;
+    if (!window.confirm(`Close ${name}'s ₹${inr(amount)} as bad debt?\n\nIt will be removed from what is owed to you. Nothing else changes in your sales, cash or profit.`)) return;
+    setBusy(true);
+    const ins: any = await supabase.from('bad_debts').insert([{ customer_name: name, amount, closed_date: today }]);
+    if (ins && ins.error) { setBusy(false); alert('Not closed. Please make sure the bad_debts table is set up.\n\n' + ins.error.message); return; }
+    const del: any = await supabase.from('customer_balances').delete().eq('customer_name', name);
+    setBusy(false);
+    if (del && del.error) { alert('Recorded, but the balance could not be removed: ' + del.error.message); }
+    load();
   };
 
   const removeExpense = async (id: any) => {
@@ -725,6 +740,41 @@ export default function FinanceDashboard() {
               </>
             );
           })()}
+        </div>
+
+        {/* OWED TO YOU (KHATA) + BAD DEBT */}
+        <div className={CARD}>
+          <div className="flex flex-wrap justify-between items-center gap-2 mb-3">
+            <p className={LABEL}>Owed to you (Khata)</p>
+            <p className="text-[11px] font-black text-gray-400">Bad debt written off: <span data-k="bad-total" className="text-red-300">₹{inr(bads.reduce((x: number, b: any) => x + num(b.amount), 0))}</span></p>
+          </div>
+          {balances.filter((b: any) => num(b.due_amount) > 0).length === 0 ? (
+            <p className="text-sm text-gray-500 font-bold">Nobody owes you money right now.</p>
+          ) : (
+            <div className="space-y-2">
+              {balances.filter((b: any) => num(b.due_amount) > 0).sort((a: any, b: any) => num(b.due_amount) - num(a.due_amount)).map((b: any) => (
+                <div key={b.customer_name} className="flex flex-wrap justify-between items-center gap-2 bg-[#0B0E14] border border-[#1E293B] rounded-xl px-3 py-2 text-xs font-bold">
+                  <span className="text-white">{b.customer_name}</span>
+                  <div className="flex items-center gap-3">
+                    <span className="text-orange-400">₹{inr(num(b.due_amount))}</span>
+                    <button onClick={() => closeBad(b.customer_name, num(b.due_amount))} className="text-[10px] font-black text-red-300 border border-red-500/40 px-2.5 py-1 rounded-lg hover:bg-red-500/15">Close as bad debt</button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+          {bads.length > 0 && (
+            <div className="mt-4">
+              <button onClick={() => setBadOpen(!badOpen)} className="text-[11px] font-black text-gray-400 hover:text-white">{badOpen ? 'Hide' : 'Show'} closed bad debts ({bads.length})</button>
+              {badOpen && (
+                <div className="space-y-1.5 mt-2">
+                  {bads.slice().reverse().map((b: any) => (
+                    <div key={b.id} className="flex justify-between text-xs font-bold text-gray-400 px-3 py-1.5 border-t border-[#1E293B]"><span>{b.customer_name} · {String(b.closed_date || '').slice(0, 10)}</span><span className="text-red-300">₹{inr(num(b.amount))}</span></div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* CARD + SUPPLIERS */}
