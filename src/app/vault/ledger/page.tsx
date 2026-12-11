@@ -541,6 +541,30 @@ export default function FinanceDashboard() {
           ))}
         </div>
 
+        {showAdd && (
+          <div className={CARD}>
+            <div className="flex justify-between items-center mb-3"><p className={LABEL}>Add entry</p><button onClick={() => setShowAdd(false)} className="text-gray-500 hover:text-white"><X size={16} /></button></div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <select className={inputCls} value={form.type} onChange={(e: any) => setForm({ ...form, type: e.target.value })}>
+                {['Expense', 'Loan repayment', 'Card bill payment', 'Drawings', 'Owner money in', 'Deposit to bank', 'Investment', 'New loan', 'Income'].map((t) => <option key={t}>{t}</option>)}
+              </select>
+              {form.type === 'Expense' && <select className={inputCls} value={form.category} onChange={(e: any) => setForm({ ...form, category: e.target.value })}>{EXPENSE_CATS.map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}</select>}
+              {form.type === 'Investment' && <select className={inputCls} value={form.invCategory} onChange={(e: any) => setForm({ ...form, invCategory: e.target.value })}>{['PS5', 'PC', 'Sim rig', 'Games (resale)', 'Other'].map((t) => <option key={t}>{t}</option>)}</select>}
+              {(form.type === 'Investment' || form.type === 'New loan') && <input className={inputCls} placeholder={form.type === 'New loan' ? 'Lender' : 'What did you buy?'} value={form.item} onChange={(e: any) => setForm({ ...form, item: e.target.value })} />}
+              <input type="date" className={`${inputCls} [color-scheme:dark]`} value={form.date} onChange={(e: any) => setForm({ ...form, date: e.target.value })} />
+              <input type="number" placeholder="Amount ₹" className={inputCls} value={form.amount} onChange={(e: any) => setForm({ ...form, amount: e.target.value })} />
+              {form.type !== 'Investment' && form.type !== 'New loan' && <select className={inputCls} value={form.method} onChange={(e: any) => setForm({ ...form, method: e.target.value })}>{(form.type === 'Expense' || form.type === 'Income' ? ['Cash', 'UPI', 'Bank', 'Credit Card'] : ['Cash', 'UPI', 'Bank']).map((m) => <option key={m}>{m}</option>)}</select>}
+              {form.type === 'Expense' && <select className={inputCls} value={form.status} onChange={(e: any) => setForm({ ...form, status: e.target.value })}><option>Paid</option><option>Pending</option></select>}
+              {(isStockType || form.type === 'Loan repayment') && <input className={inputCls} placeholder={form.type === 'Loan repayment' ? 'Who you paid (lender name)' : 'Supplier (optional)'} value={form.supplier} onChange={(e: any) => setForm({ ...form, supplier: e.target.value })} />}
+              <input className={`${inputCls} md:col-span-3`} placeholder="Description (optional)" value={form.description} onChange={(e: any) => setForm({ ...form, description: e.target.value })} />
+            </div>
+            <div className="flex items-center gap-3 mt-3">
+              <button onClick={save} disabled={busy} className="bg-emerald-500 text-black px-5 py-3 rounded-xl text-sm font-black disabled:opacity-50">{busy ? 'Saving...' : 'Save'}</button>
+              {msg && <span className={`text-xs font-bold ${msg.ok ? 'text-emerald-400' : 'text-red-300'}`}>{msg.text}</span>}
+            </div>
+          </div>
+        )}
+
         {/* COMPLETE EXPENSE LOG: view, edit and delete any entry */}
         <div className={CARD}>
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 mb-4">
@@ -613,30 +637,6 @@ export default function FinanceDashboard() {
             );
           })()}
         </div>
-
-        {showAdd && (
-          <div className={CARD}>
-            <div className="flex justify-between items-center mb-3"><p className={LABEL}>Add entry</p><button onClick={() => setShowAdd(false)} className="text-gray-500 hover:text-white"><X size={16} /></button></div>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-              <select className={inputCls} value={form.type} onChange={(e: any) => setForm({ ...form, type: e.target.value })}>
-                {['Expense', 'Loan repayment', 'Card bill payment', 'Drawings', 'Owner money in', 'Deposit to bank', 'Investment', 'New loan', 'Income'].map((t) => <option key={t}>{t}</option>)}
-              </select>
-              {form.type === 'Expense' && <select className={inputCls} value={form.category} onChange={(e: any) => setForm({ ...form, category: e.target.value })}>{EXPENSE_CATS.map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}</select>}
-              {form.type === 'Investment' && <select className={inputCls} value={form.invCategory} onChange={(e: any) => setForm({ ...form, invCategory: e.target.value })}>{['PS5', 'PC', 'Sim rig', 'Games (resale)', 'Other'].map((t) => <option key={t}>{t}</option>)}</select>}
-              {(form.type === 'Investment' || form.type === 'New loan') && <input className={inputCls} placeholder={form.type === 'New loan' ? 'Lender' : 'What did you buy?'} value={form.item} onChange={(e: any) => setForm({ ...form, item: e.target.value })} />}
-              <input type="date" className={`${inputCls} [color-scheme:dark]`} value={form.date} onChange={(e: any) => setForm({ ...form, date: e.target.value })} />
-              <input type="number" placeholder="Amount ₹" className={inputCls} value={form.amount} onChange={(e: any) => setForm({ ...form, amount: e.target.value })} />
-              {form.type !== 'Investment' && form.type !== 'New loan' && <select className={inputCls} value={form.method} onChange={(e: any) => setForm({ ...form, method: e.target.value })}>{(form.type === 'Expense' || form.type === 'Income' ? ['Cash', 'UPI', 'Bank', 'Credit Card'] : ['Cash', 'UPI', 'Bank']).map((m) => <option key={m}>{m}</option>)}</select>}
-              {form.type === 'Expense' && <select className={inputCls} value={form.status} onChange={(e: any) => setForm({ ...form, status: e.target.value })}><option>Paid</option><option>Pending</option></select>}
-              {(isStockType || form.type === 'Loan repayment') && <input className={inputCls} placeholder={form.type === 'Loan repayment' ? 'Who you paid (lender name)' : 'Supplier (optional)'} value={form.supplier} onChange={(e: any) => setForm({ ...form, supplier: e.target.value })} />}
-              <input className={`${inputCls} md:col-span-3`} placeholder="Description (optional)" value={form.description} onChange={(e: any) => setForm({ ...form, description: e.target.value })} />
-            </div>
-            <div className="flex items-center gap-3 mt-3">
-              <button onClick={save} disabled={busy} className="bg-emerald-500 text-black px-5 py-3 rounded-xl text-sm font-black disabled:opacity-50">{busy ? 'Saving...' : 'Save'}</button>
-              {msg && <span className={`text-xs font-bold ${msg.ok ? 'text-emerald-400' : 'text-red-300'}`}>{msg.text}</span>}
-            </div>
-          </div>
-        )}
 
         {/* LENDERS: what you borrowed, paid and still owe, per person */}
         <div className={CARD}>
