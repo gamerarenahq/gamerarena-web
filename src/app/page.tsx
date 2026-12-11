@@ -1,1987 +1,886 @@
 'use client'
-/* eslint-disable */
 
-import { useEffect, useState, useRef } from 'react';
-import { supabase } from './supabaseClient';
-import { X, User, Clock, ArrowRightLeft, Plus, Minus, Gamepad2, Monitor, Car, IndianRupee, Package, BarChart3, ShoppingCart, MoonStar, Copy, Lock, Tag, Building2, Edit2, Trash2, Users, Book } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { supabase } from '../../supabaseClient';
+import { Lock, AlertCircle, CheckCircle2, Trash2, Plus, X, Monitor, Package, BarChart3, Building2 } from 'lucide-react';
 
-function formatINR(num: number) { return Math.round(num || 0).toLocaleString('en-IN'); }
+// ---------------------------------------------------------------------
+//  GAMERARENA FINANCE — every number is built from raw entries.
+//
+//  Operating profit  = Sales (gaming + F&B + memberships + other, counted when earned)
+//                      − cost of F&B actually sold − operating expenses.
+//  Stock purchases   are NOT expenses. They become cost only when sold (COGS).
+//  Loans, drawings, card bill payments, investments are NOT in profit; they move cash.
+//  Cash bridge       Profit → actual cash movement. The gap must be ₹0.
+// ---------------------------------------------------------------------
 
-function getTodayString() {
-  const d = new Date();
-  const options = { timeZone: 'Asia/Kolkata', year: 'numeric' as const, month: '2-digit' as const, day: '2-digit' as const };
-  return new Intl.DateTimeFormat('en-CA', options).format(d);
-}
+const PIN_HASH = 'fdf668ada3c7140e2f35e13a237d372713f40a9f086827fd3ee961bb7c1e1fb6';
+const LEGACY_CUTOFF = '2026-07-18';       // older sessions stored F&B inside "total"
+const BUSINESS_START = '2026-03-19';      // hardware bought before business started
+const ANCHOR = { date: '2026-12-09', bank: 55110.8, cash: 4200 };   // balances you gave on 9 Dec 2026
+const CARD_STATEMENT_DAY = 12;            // statement generated on the 12th
+const CARD_DUE_DAY = 30;                  // pay by the 30th
 
-function getFormattedDateForReport() {
-  const d = new Date();
-  const day = d.getDate();
-  const suffix = (day % 10 === 1 && day !== 11) ? "st" : (day % 10 === 2 && day !== 12) ? "nd" : (day % 10 === 3 && day !== 13) ? "rd" : "th";
-  return `${day}${suffix} ${d.toLocaleString('en-US', { month: 'long' })}`;
-}
+const IST = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' });
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
-const SYSTEMS = [
-  { id: 'PC1', type: 'PC', icon: Monitor }, { id: 'PC2', type: 'PC', icon: Monitor }, { id: 'SIM1', type: 'Racing Sim', icon: Car },
-  { id: 'PS1', type: 'PS5', icon: Gamepad2 }, { id: 'PS2', type: 'PS5', icon: Gamepad2 }, { id: 'PS3', type: 'PS5', icon: Gamepad2 }
+const EXPENSE_CATS: { name: string; hint: string }[] = [
+  { name: 'Salary', hint: 'Monthly pay to staff' },
+  { name: 'Electricity', hint: 'Power bills' },
+  { name: 'Rent', hint: 'Shop rent' },
+  { name: 'Internet', hint: 'Broadband or data' },
+  { name: 'Marketing', hint: 'Ads, posters, promotions' },
+  { name: 'Repairs', hint: 'Fixing consoles, PCs, chairs' },
+  { name: 'Staff food', hint: 'Staff meals' },
+  { name: 'Software subscriptions', hint: 'Monthly apps and tools' },
+  { name: 'Subscriptions / memberships', hint: 'Deluxe memberships YOU pay for (not customer memberships)' },
+  { name: 'Fixed Cost', hint: 'Other fixed bills' },
+  { name: 'Adhoc', hint: 'One-off small costs' },
+  { name: 'Other', hint: 'Anything else' },
+  { name: 'F&B restock - The Hunger Monkey', hint: 'Stock delivered by the cafe. Becomes cost when sold' },
+  { name: 'F&B restock - The Brew Bean Cafe', hint: 'Stock delivered by the cafe. Becomes cost when sold' },
+  { name: 'F&B restock - Vendor', hint: 'Chips, cold drinks from your vendor. Becomes cost when sold' },
 ];
 
-function getPrice(cat: string, dur: number, extra: number = 0) {
-  const full = Math.floor(dur); 
-  const half = (dur % 1 !== 0) ? 1 : 0;
-  if (cat === "PC") return (full * 100) + (half * 70);
-  if (cat === "Racing Sim") return (full * 250) + (half * 150);
-  if (cat === "PS5") return (full * (150 + (extra * 100))) + (half * (100 + (extra * 100)));
-  return 0;
+// Decides what an expense row means. Old categories keep working.
+function kindOf(cat: any): string {
+  const c = String(cat || '').toLowerCase();
+  if (c.includes('loan repay')) return 'loan';
+  if (c.includes('self') || c.includes('draw')) return 'draw';
+  if (c.includes('card bill')) return 'cardpay';
+  if (c.includes('deposit')) return 'deposit';
+  if (c.includes('capital') || c.includes('auto-sync') || c.includes('correction') || c.includes('opening')) return 'capital';
+  if (c.includes('invest') || c.includes('new equipment') || c.includes('new games')) return 'invest';
+  if (c.includes('f&b') || c.includes('restock') || c.includes('vendor') || c.includes('chips') || c.includes('drink')) return 'stock';
+  return 'opex';
 }
 
-function getExtraFromTotal(cat: string, dur: number, total: number) {
-  if (cat !== 'PS5') return 0;
-  const full = Math.floor(dur);
-  const half = (dur % 1 !== 0) ? 1 : 0;
-  const baseCost = (full * 150) + (half * 100);
-  const extraCostMultiplier = (full * 100) + (half * 100);
-  if (extraCostMultiplier > 0) return Math.max(0, Math.round((total - baseCost) / extraCostMultiplier));
-  return 0;
+function num(v: any): number {
+  if (v === null || v === undefined || v === '') return 0;
+  const n = typeof v === 'number' ? v : parseFloat(String(v).replace(/[^0-9.-]+/g, ''));
+  return isFinite(n) ? n : 0;
+}
+function inr(n: number): string { return (Math.round((n || 0) * 100) / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 }); }
+function addDays(d: string, n: number): string {
+  const [y, m, dd] = d.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, dd + n)).toISOString().slice(0, 10);
+}
+function fmtDay(d: string): string { const [, m, dd] = d.split('-').map(Number); return `${dd} ${MONTHS[m - 1]}`; }
+function dayOf(r: any, field: string): string {
+  const v = String(r[field] || r.date || '').slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : '';
 }
 
-function format12Hour(time24: string) {
-  if (!time24) return '';
-  const [hour, minute] = time24.split(':');
-  let h = parseInt(hour, 10);
-  const ampm = h >= 12 ? 'PM' : 'AM';
-  return `${(h % 12 || 12).toString().padStart(2, '0')}:${minute} ${ampm}`;
+// How a payment method splits into cash, UPI and other
+function parseMethod(raw: any, total: number) {
+  let m = String(raw || '').trim();
+  if (m.startsWith('Member[')) { const i = m.indexOf('] | '); m = i !== -1 ? m.substring(i + 4).trim() : 'Cash'; }
+  if (m.startsWith('Split|')) { const p = m.split('|'); return { cash: num(p[1]), upi: num(p[2]), other: 0, known: true }; }
+  if (m === 'Cash') return { cash: total, upi: 0, other: 0, known: true };
+  if (m === 'UPI') return { cash: 0, upi: total, other: 0, known: true };
+  if (['Credit Card', 'Bank', 'Bank Transfer'].includes(m)) return { cash: 0, upi: 0, other: total, known: true };
+  return { cash: 0, upi: 0, other: 0, known: false };
 }
+const isCard = (e: any) => /credit/i.test(String(e.payment_method || ''));
+const isPending = (e: any) => String(e.status || '').trim() === 'Pending';
 
-function parse12HourToDate(time12: string, dateStr?: string) {
-  if (!time12) return new Date();
-  const [timeStr, ampm] = time12.split(' ');
-  let [hrs, mins] = timeStr.split(':');
-  let h = parseInt(hrs, 10);
-  if (ampm === 'PM' && h !== 12) h += 12;
-  if (ampm === 'AM' && h === 12) h = 0;
-  
-  const d = new Date();
-  if (dateStr) {
-      const parts = dateStr.split('-');
-      if (parts.length === 3) {
-          d.setFullYear(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
-      }
-  }
-  d.setHours(h, parseInt(mins, 10), 0, 0);
-  return d;
-}
+// ---------------------------------------------------------------------
+//  THE ENGINE: one function, used for every period
+// ---------------------------------------------------------------------
+function figures(a: string, b: string, sales: any[], cafe: any[], exp: any[], loans: any[], invs: any[]) {
+  const inR = (d: string) => d >= a && d <= b;
+  let salesRec = 0; let received = 0; let unpaidSales = 0; let khataRec = 0; let cogs = 0;
+  let hours = 0; let gamingSales = 0; let fnbBills = 0; let fnbProfit = 0;
 
-const playAlertSound = () => {
-  try {
-    const audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
-    const osc1 = audioCtx.createOscillator(); const gain1 = audioCtx.createGain();
-    osc1.connect(gain1); gain1.connect(audioCtx.destination);
-    osc1.type = 'triangle'; osc1.frequency.setValueAtTime(600, audioCtx.currentTime); 
-    gain1.gain.setValueAtTime(0.1, audioCtx.currentTime); 
-    osc1.start(); osc1.stop(audioCtx.currentTime + 0.2); 
-  } catch (error) { console.warn("Audio alert blocked."); }
-};
+  sales.forEach((s: any) => {
+    if (String(s.status || '').trim() !== 'Completed') return;
+    const d = dayOf(s, 'date'); if (!d || !inR(d)) return;
+    const raw = num(s.total); const fnb = num(s.fnb_total);
+    const grand = d < LEGACY_CUTOFF ? raw : raw + fnb;
+    const p = parseMethod(s.method, grand);
+    const rec = p.known ? p.cash + p.upi + p.other : 0;
+    salesRec += grand; received += rec; unpaidSales += grand - rec;
+    if (!s.system || String(s.system).toUpperCase() !== 'MANUAL') { hours += num(s.duration); gamingSales += raw - (d < LEGACY_CUTOFF ? fnb : 0); }
+    fnbBills += fnb;
+  });
 
-// 🟢 HELPERS (money + names)
-// A "full name" = at least two words, each at least 2 letters, and not "Guest".
-function isFullName(n: string) {
-  const t = String(n || '').trim();
-  if (t.toLowerCase() === 'guest') return false;
-  const parts = t.split(/\s+/).filter(Boolean);
-  return parts.length >= 2 && parts.every(p => p.length >= 2);
-}
-// Money already received for a session before checkout (upfront payment / advance).
-function paidOf(s: any) {
-  return Number(s?.paid_cash || 0) + Number(s?.paid_upi || 0);
-}
-
-export default function GamerarenaMasterERP() {
-  const [isAuthenticated, setIsAuthenticated] = useState(false);
-  const [password, setPassword] = useState('');
-  
-  const [sessions, setSessions] = useState<any[]>([]);
-  const [balances, setBalances] = useState<Record<string, number>>({});
-  const [modal, setModal] = useState<any>(null); 
-  const [currentTime, setCurrentTime] = useState<Date | null>(null);
-  const [isProcessing, setIsProcessing] = useState(false);
-  
-  const [cafeMenu, setCafeMenu] = useState<any[]>([]);
-  const [categories, setCategories] = useState<string[]>([]);
-  
-  const [name, setName] = useState('');
-  const [editName, setEditName] = useState('');
-  const [dur, setDur] = useState(1);
-  const [extra, setExtra] = useState(0);
-  const [time, setTime] = useState('');
-  const [isBookingMode, setIsBookingMode] = useState(false);
-  
-  const [payMethod, setPayMethod] = useState('');   // nothing pre-selected: staff must choose
-  const [splitCash, setSplitCash] = useState(0);
-  
-  const [useKhata, setUseKhata] = useState(false);
-  const [checkoutCash, setCheckoutCash] = useState<number | string>('');
-  const [checkoutUPI, setCheckoutUPI] = useState<number | string>('');
-  
-  const [khataReport, setKhataReport] = useState<any>(null);
-  const [khataSettleMethod, setKhataSettleMethod] = useState('Cash');
-  const [khataPayAmount, setKhataPayAmount] = useState<number | string>('');
-  const [khataName, setKhataName] = useState('');
-  const [advAmount, setAdvAmount] = useState<number | string>('');
-  const [advMethod, setAdvMethod] = useState('Cash');
-  const [collectAmount, setCollectAmount] = useState<number | string>('');
-  const [collectMethod, setCollectMethod] = useState('Cash');
-  const overdueAlertRef = useRef<Record<number, number>>({});
-
-  const [manualTotal, setManualTotal] = useState<number | string>(0);
-  const [extendDur, setExtendDur] = useState(0.5);
-  const [editExtra, setEditExtra] = useState(0);
-  const [editTime24, setEditTime24] = useState('');
-  
-  const [cart, setCart] = useState<any[]>([]);
-  const [fnbCategory, setFnbCategory] = useState('');
-  const [fnbPayMethod, setFnbPayMethod] = useState('Cash');
-  const [fnbSplitCash, setFnbSplitCash] = useState(0);
-  
-  const [transferTargetSysId, setTransferTargetSysId] = useState('');
-  const [migrateDur, setMigrateDur] = useState(1);
-  const [migrateExtra, setMigrateExtra] = useState(0);
-
-  const [miscDesc, setMiscDesc] = useState('');
-  const [miscAmount, setMiscAmount] = useState<number | string>('');
-  const [miscPayMethod, setMiscPayMethod] = useState('Cash');
-  const [miscSplitCash, setMiscSplitCash] = useState(0);
-
-  const [useMembership, setUseMembership] = useState(false);
-  const [selectedMemberId, setSelectedMemberId] = useState('');
-  const [memberReport, setMemberReport] = useState('');
-
-  const notifiedRef = useRef(new Set<number>());
-
-  const stateRef = useRef({ modal, isProcessing });
-  const sessionsRef = useRef(sessions);
-  const balancesRef = useRef(balances);
-
-  useEffect(() => { stateRef.current = { modal, isProcessing }; }, [modal, isProcessing]);
-  useEffect(() => { sessionsRef.current = sessions; }, [sessions]);
-  useEffect(() => { balancesRef.current = balances; }, [balances]);
-
-  // 🟢 FIT-TO-SCREEN (desktop only): shrinks the floor grid just enough that every card,
-  // including the Checkout & Pay buttons, fits the visible screen with no scrollbars.
-  // On phones and tablets this does nothing and the page scrolls normally.
-  const fitOuterRef = useRef<HTMLDivElement>(null);
-  const fitInnerRef = useRef<HTMLDivElement>(null);
-  const fitRef = useRef<() => void>(() => {});
-
-  useEffect(() => {
-    const fit = () => {
-      const outer = fitOuterRef.current;
-      const inner = fitInnerRef.current;
-      if (!outer || !inner) return;
-      if (!window.matchMedia('(min-width: 1024px)').matches) {
-        inner.style.transform = '';
-        inner.style.transformOrigin = '';
-        inner.style.width = '';
-        inner.style.height = '';
-        return;
-      }
-      const availW = outer.clientWidth;
-      const availH = outer.clientHeight;
-      if (!availW || !availH) return;
-      inner.style.transform = 'none';
-      inner.style.width = availW + 'px';
-      inner.style.height = 'auto';
-      const naturalH = inner.offsetHeight;
-      const scale = naturalH > availH ? Math.max(0.5, availH / naturalH) : 1;
-      inner.style.width = (availW / scale) + 'px';
-      inner.style.height = (availH / scale) + 'px';
-      inner.style.transformOrigin = 'top left';
-      inner.style.transform = scale < 1 ? 'scale(' + scale + ')' : 'none';
-    };
-    fitRef.current = fit;
-    fit();
-    const ro = new ResizeObserver(() => fit());
-    if (fitOuterRef.current) ro.observe(fitOuterRef.current);
-    window.addEventListener('resize', fit);
-    if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => fit());
-    return () => { ro.disconnect(); window.removeEventListener('resize', fit); };
-  }, [isAuthenticated]);
-
-  useEffect(() => { fitRef.current(); });
-
-  const openFnbForSession = (activeSession: any) => {
-    const parsedCart: any[] = [];
-    if (activeSession.fnb_items && typeof activeSession.fnb_items === 'string') {
-        const cleanedStr = activeSession.fnb_items.replace(/\[\]\s*\|?/g, '').trim();
-        if (cleanedStr) {
-          const items = cleanedStr.split('|').map((s: string) => s.trim()).filter(Boolean);
-          items.forEach((itemStr: string) => {
-              let pureName = itemStr.replace(/^(\d+x\s*)+/, '').trim();
-              const match = itemStr.match(/^(\d+)x/);
-              let qty = match ? parseInt(match[1]) : 1;
-              
-              const existing = parsedCart.find(p => p.name === pureName || p.id === pureName);
-              if (existing) {
-                  existing.qty += qty;
-              } else {
-                  let menuItem = cafeMenu.find(m => m.name.toLowerCase() === pureName.toLowerCase());
-                  if(!menuItem) menuItem = cafeMenu.find(m => m.name.toLowerCase().replace(/[^a-z0-9]/g,'') === pureName.toLowerCase().replace(/[^a-z0-9]/g,''));
-                  if(!menuItem) menuItem = cafeMenu.find(m => pureName.toLowerCase().includes(m.name.toLowerCase().split('/')[0]) || m.name.toLowerCase().includes(pureName.toLowerCase().split('/')[0]));
-                  
-                  if (menuItem) {
-                      parsedCart.push({ ...menuItem, qty, name: menuItem.name }); 
-                  } else {
-                      parsedCart.push({ id: pureName, name: `⚠️ ${pureName} (Menu Error)`, price: 0, cost: 0, qty });
-                  }
-              }
-          });
-        }
+  cafe.forEach((c: any) => {
+    const d = dayOf(c, 'date'); if (!d || !inR(d)) return;
+    const it = String(c.items || ''); const rev = num(c.total_revenue); const cost = num(c.total_cost);
+    const meth = String(c.method || '').trim();
+    if (it.includes('[Retail]')) {
+      const p = parseMethod(meth, rev); const rec = p.known ? p.cash + p.upi + p.other : 0;
+      if (it.includes('Khata Paid')) { khataRec += rec; received += rec; return; }
+      salesRec += rev; received += rec; unpaidSales += rev - rec; return;
     }
-    setCart(parsedCart);
-    setModal({ type: 'fnb', session: activeSession, originalCart: JSON.parse(JSON.stringify(parsedCart)) });
+    const pr = isNaN(Number(c.profit)) ? rev - cost : Number(c.profit);
+    if (meth.toLowerCase() === 'tab' || it.startsWith('[Tab Update]')) { cogs += cost; fnbProfit += pr; return; }   // F&B eaten on a session
+    const p = parseMethod(meth, rev); const rec = p.known ? p.cash + p.upi + p.other : 0;
+    salesRec += rev; received += rec; unpaidSales += rev - rec; cogs += cost;
+    fnbBills += rev; fnbProfit += pr;   // everything left here is counter F&B
+  });
+
+  let opexAll = 0; let opexUnpaid = 0; let stockAll = 0; let stockUnpaid = 0;
+  let loanPaid = 0; let drawPaid = 0; let cardPaid = 0; let capital = 0;
+  exp.forEach((e: any) => {
+    const d = dayOf(e, 'expense_date'); if (!d || !inR(d)) return;
+    const amt = num(e.amount); const k = kindOf(e.category);
+    const unpaid = isCard(e) || isPending(e);
+    if (k === 'opex') { opexAll += amt; if (unpaid) opexUnpaid += amt; }
+    else if (k === 'stock') { stockAll += amt; if (unpaid) stockUnpaid += amt; }
+    else if (k === 'loan') { if (!unpaid) loanPaid += amt; }
+    else if (k === 'draw') { if (!unpaid) drawPaid += amt; }
+    else if (k === 'cardpay') { if (!unpaid) cardPaid += amt; }
+    else if (k === 'capital') { if (!unpaid) capital += amt; }
+  });
+
+  let invest = 0; invs.forEach((i: any) => { const d = dayOf(i, 'purchase_date'); if (d && inR(d)) invest += num(i.cost); });
+  let loansIn = 0; loans.forEach((l: any) => { const d = dayOf(l, 'start_date'); if (d && inR(d)) loansIn += num(l.principal); });
+
+  const gross = received - fnbBills + fnbProfit;
+  const net = gross - opexAll;
+  const opexPaid = opexAll - opexUnpaid;
+  const stockPaid = stockAll - stockUnpaid;
+  const profit = salesRec - cogs - opexAll;
+  const dRec = unpaidSales - khataRec;
+
+  // Route A: from profit, step by step to cash
+  const derived = profit - dRec - (stockAll - cogs) + stockUnpaid + opexUnpaid
+    - loanPaid - drawPaid - cardPaid - invest + loansIn + capital;
+  // Route B: straight from the cash that actually moved
+  const actual = received - opexPaid - stockPaid - loanPaid - drawPaid - cardPaid - invest + loansIn + capital;
+
+  return {
+    salesRec, received, unpaidSales, khataRec, cogs, opexAll, opexUnpaid, opexPaid,
+    stockAll, stockUnpaid, stockPaid, profit, dRec, loanPaid, drawPaid, cardPaid, invest, loansIn, capital,
+    derived, actual, gap: derived - actual,
+    hours, gamingSales, fnbBills, fnbProfit, gross, net,
   };
+}
 
-  const openCollect = (session: any, total: number, paid: number, pending: number) => {
-    setCollectAmount(pending); setCollectMethod('Cash');
-    setModal({ type: 'collect', session, total, paid, pending });
+// Credit card statements: purchase on day D belongs to the statement closing on the 12th on or after D.
+function statementDue(d: string): string {
+  const [y, m, dd] = d.split('-').map(Number);
+  let cy = y; let cm = m;
+  if (dd > CARD_STATEMENT_DAY) { cm = m + 1; if (cm > 12) { cm = 1; cy = y + 1; } }
+  return `${cy}-${String(cm).padStart(2, '0')}-${String(CARD_DUE_DAY).padStart(2, '0')}`;
+}
+
+async function fetchAll(table: string): Promise<{ rows: any[]; failed: boolean }> {
+  const rows: any[] = []; let start = 0; const step = 1000;
+  for (let guard = 0; guard < 200; guard++) {
+    const res: any = await supabase.from(table).select('*').range(start, start + step - 1);
+    if (res.error || !res.data) return { rows, failed: true };
+    rows.push(...res.data);
+    if (res.data.length < step) break;
+    start += step;
+  }
+  return { rows, failed: false };
+}
+
+
+function blankForm() {
+  return { type: 'Expense', category: EXPENSE_CATS[0].name, amount: '', date: '', description: '', method: 'Cash', status: 'Paid', supplier: '', item: '', invCategory: 'PS5' };
+}
+
+const DOW = (d: string) => { const [y, m, dd] = d.split('-').map(Number); return new Date(Date.UTC(y, m - 1, dd)).getUTCDay(); };
+function monthStart(d: string) { return d.slice(0, 8) + '01'; }
+function monthEnd(d: string) { const [y, m] = d.split('-').map(Number); const last = new Date(Date.UTC(y, m, 0)).getUTCDate(); return `${y}-${String(m).padStart(2, '0')}-${String(last).padStart(2, '0')}`; }
+function shiftMonth(d: string, n: number) { const [y, m] = d.split('-').map(Number); const t = new Date(Date.UTC(y, m - 1 + n, 1)); return `${t.getUTCFullYear()}-${String(t.getUTCMonth() + 1).padStart(2, '0')}-01`; }
+function monthLabel(d: string) { const [y, m] = d.split('-').map(Number); return new Date(Date.UTC(y, m - 1, 1)).toLocaleString('en-US', { month: 'short', timeZone: 'UTC' }) + ' ' + String(y).slice(2); }
+
+// Every period the dashboard can show
+function rangeFor(p: string, today: string, cs: string, ce: string): { a: string; b: string; label: string } {
+  const dow = DOW(today); const monday = addDays(today, dow === 0 ? -6 : 1 - dow);
+  if (p === 'This Week') return { a: monday, b: today, label: 'This week' };
+  if (p === 'Last Week') return { a: addDays(monday, -7), b: addDays(monday, -1), label: 'Last week' };
+  if (p === 'This Month') return { a: monthStart(today), b: today, label: 'This month' };
+  if (p === 'Last Month') { const s = shiftMonth(today, -1); return { a: s, b: monthEnd(s), label: 'Last month' }; }
+  if (p === 'Custom') { if (cs && ce && cs <= ce) return { a: cs, b: ce, label: 'Custom dates' }; return { a: today, b: today, label: 'Custom dates (pick both dates)' }; }
+  return { a: '2000-01-01', b: today, label: 'Lifetime' };
+}
+
+const PERIODS = ['This Week', 'Last Week', 'This Month', 'Last Month', 'Lifetime', 'Custom'];
+const CARD = 'bg-[#121824] border border-[#1E293B] rounded-3xl p-4 sm:p-6';
+const LABEL = 'text-[10px] text-gray-500 font-black uppercase tracking-widest';
+const inputCls = 'bg-[#0B0E14] p-3 text-sm font-bold rounded-xl border border-[#2D3748] outline-none';
+
+function Bar({ value, max, color }: { value: number; max: number; color: string }) {
+  const w = max > 0 ? Math.max(0, Math.min(100, (value / max) * 100)) : 0;
+  return <div className="h-2.5 bg-[#0B0E14] rounded-full overflow-hidden"><div className="h-full rounded-full" style={{ width: `${w}%`, background: color }} /></div>;
+}
+
+// Month-by-month bars (SVG, no library)
+function MonthChart({ months }: { months: { label: string; sales: number; profit: number }[] }) {
+  const W = 760; const H = 240; const padL = 56; const padB = 28; const padT = 12;
+  const max = Math.max(1, ...months.map((m) => Math.max(m.sales, Math.abs(m.profit))));
+  const band = months.length ? (W - padL) / months.length : 0;
+  const y = (v: number) => padT + (H - padT - padB) * (1 - Math.max(0, v) / max);
+  const zero = y(0);
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-auto">
+      {[0, 0.5, 1].map((t) => (
+        <g key={t}><line x1={padL} x2={W} y1={y(max * t)} y2={y(max * t)} stroke="#1E293B" />
+          <text x={padL - 6} y={y(max * t) + 4} textAnchor="end" fontSize="11" fill="#6B7280">{inr(max * t)}</text></g>
+      ))}
+      {months.map((m, i) => {
+        const x0 = padL + i * band + band * 0.18; const bw = band * 0.32;
+        const sy = y(m.sales);
+        const py = m.profit >= 0 ? y(m.profit) : zero; const ph = Math.abs(y(m.profit) - zero);
+        return (
+          <g key={m.label}>
+            <rect x={x0} y={sy} width={bw} height={H - padB - sy} fill="#334155"><title>{`${m.label} sales ₹${inr(m.sales)}`}</title></rect>
+            <rect x={x0 + bw + 2} y={py} width={bw} height={Math.max(1, ph)} fill={m.profit >= 0 ? '#34D399' : '#F87171'}><title>{`${m.label} profit ₹${inr(m.profit)}`}</title></rect>
+            <text x={x0 + bw} y={H - 8} textAnchor="middle" fontSize="10" fill="#9CA3AF">{m.label}</text>
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
+export default function FinanceDashboard() {
+  const [isUnlocked, setIsUnlocked] = useState(false);
+  const [pin, setPin] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [loadFailed, setLoadFailed] = useState<string[]>([]);
+  const [sales, setSales] = useState<any[]>([]);
+  const [cafe, setCafe] = useState<any[]>([]);
+  const [exp, setExp] = useState<any[]>([]);
+  const [loans, setLoans] = useState<any[]>([]);
+  const [invs, setInvs] = useState<any[]>([]);
+  const [period, setPeriod] = useState('Lifetime');
+  const [cs, setCs] = useState('');
+  const [ce, setCe] = useState('');
+  const [form, setForm] = useState<any>(blankForm());
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [showAdd, setShowAdd] = useState(true);
+  const [manageTab, setManageTab] = useState('Investments');
+  const [editKey, setEditKey] = useState<string | null>(null);
+  const [editVals, setEditVals] = useState<any>({});
+  const savingRef = useRef(false);
+  const [balances, setBalances] = useState<any[]>([]);
+  const [bads, setBads] = useState<any[]>([]);
+  const [badOpen, setBadOpen] = useState(false);
+  // The lender of a repayment: the Lender field if filled, otherwise the Note if it exactly matches a lender you entered
+  const lenderOf = (e: any): string => {
+    const sup = String(e.supplier || '').trim();
+    if (sup) return sup;
+    const desc = String(e.description || '').trim().toLowerCase();
+    const hit = loans.find((l: any) => String(l.lender || '').trim().toLowerCase() === desc);
+    return hit ? String(hit.lender).trim() : '';
   };
+  const paidTo = (name: string): number => exp.filter((e: any) => kindOf(e.category) === 'loan' && !isCard(e) && !isPending(e) && lenderOf(e) === name).reduce((x: number, e: any) => x + num(e.amount), 0);
+  const [logSearch, setLogSearch] = useState('');
+  const [logCat, setLogCat] = useState('All');
+  const [logLimit, setLogLimit] = useState(100);
+  const [logEdit, setLogEdit] = useState<any>(null);
+  const [logVals, setLogVals] = useState<any>({});
+  const [today, setToday] = useState(IST.format(new Date()));
 
-  const triggerCheckoutModalFromRef = (activeSession: any) => {
-    const holdSessions = sessionsRef.current.filter(s => s.status === 'Hold' && s.method === `LinkedTo:${activeSession.id}`);
-    const holdNames = holdSessions.map(h => h.system).join(', ');
-    const gamingTotal = Number(activeSession.total || 0); 
-    const fnbTotal = Number(activeSession.fnb_total || 0);
-    const holdTotal = holdSessions.reduce((sum, h) => sum + Number(h.total) + Number(h.fnb_total || 0), 0);
-    const grandTotal = gamingTotal + fnbTotal + holdTotal;
-
-    const prevDue = balancesRef.current[activeSession.customer] || 0;
-    const totalWithKhata = grandTotal + prevDue;
-    const advCash = [...holdSessions, activeSession].reduce((sum, x) => sum + Number(x.paid_cash || 0), 0);
-    const advUPI = [...holdSessions, activeSession].reduce((sum, x) => sum + Number(x.paid_upi || 0), 0);
-    const advTotal = advCash + advUPI;
-
-    let cGaming = 0; let cFnb = 0;
-    const fnbCounts: Record<string, number> = {};
-    [...holdSessions, activeSession].forEach(s => {
-       cGaming += Number(s.total || 0); 
-       cFnb += Number(s.fnb_total || 0);
-
-       if (s.fnb_items && typeof s.fnb_items === 'string') {
-          const cleanedItems = s.fnb_items.replace(/\[\]\s*\|?/g, '').trim();
-          if (cleanedItems) {
-            const itemList = cleanedItems.split('|').map((st: string) => st.trim()).filter(Boolean);
-            itemList.forEach((itemStr: string) => {
-               const pureName = itemStr.replace(/^(\d+x\s*)+/, '').trim();
-               const qtyMatch = itemStr.match(/^(\d+)x/);
-               const qty = qtyMatch ? parseInt(qtyMatch[1]) : 1;
-               fnbCounts[pureName] = (fnbCounts[pureName] || 0) + qty;
-            });
-          }
-       }
-    });
-    const aggregatedFnb: string[] = Object.entries(fnbCounts).map(([name, qty]) => `${qty}x ${name}`);
-
-    setManualTotal(Math.max(0, totalWithKhata - advTotal));
-    setKhataName(isFullName(activeSession.customer) || String(activeSession.customer || '').toLowerCase() === 'guest' ? (isFullName(activeSession.customer) ? activeSession.customer : '') : activeSession.customer);
-    setPayMethod('');
-    setSplitCash(0);
-    setUseKhata(false);
-    setCheckoutCash('');
-    setCheckoutUPI(''); 
-    setUseMembership(false); 
-    setSelectedMemberId(''); 
-    setModal({ type: 'checkout', session: activeSession, grandTotal, holdTotal, holdNames, combinedFnbTotal: cFnb, combinedGamingTotal: cGaming, aggregatedFnb, prevDue, advCash, advUPI, advTotal }); 
+  const load = async () => {
+    setBusy(true);
+    const [s, c, e, l, i, bal, bd] = await Promise.all([fetchAll('sales'), fetchAll('cafe_orders'), fetchAll('expenses'), fetchAll('loans'), fetchAll('investments'), fetchAll('customer_balances'), fetchAll('bad_debts')]);
+    setSales(s.rows); setCafe(c.rows); setExp(e.rows); setLoans(l.rows); setInvs(i.rows); setBalances(bal.rows); setBads(bd.failed ? [] : bd.rows);
+    const f: string[] = [];
+    if (s.failed) f.push('Sales'); if (c.failed) f.push('Counter sales'); if (e.failed) f.push('Expenses'); if (l.failed) f.push('Loans'); if (i.failed) f.push('Investments');
+    setLoadFailed(f); setToday(IST.format(new Date())); setBusy(false);
   };
-
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-        const targetTag = (e.target as HTMLElement)?.tagName?.toUpperCase();
-        if (targetTag === 'INPUT' || targetTag === 'TEXTAREA' || targetTag === 'SELECT') {
-            if (e.key === 'Escape') setModal(null);
-            return;
-        }
-
-        if (e.ctrlKey || e.altKey || e.metaKey) return;
-
-        if (e.key === 'Escape') {
-            setModal(null);
-            return;
-        }
-
-        if (stateRef.current.modal) return;
-
-        if (e.code.startsWith('Digit') || e.code.startsWith('Numpad')) {
-            let num = 0;
-            if (e.code.startsWith('Digit')) num = parseInt(e.code.replace('Digit', ''), 10);
-            if (e.code.startsWith('Numpad')) num = parseInt(e.code.replace('Numpad', ''), 10);
-
-            if (num >= 1 && num <= 6) {
-                e.preventDefault(); 
-                const sysId = SYSTEMS[num - 1].id;
-                const activeOrRes = sessionsRef.current.filter(s => ['Active', 'Reserved'].includes(s.status));
-                const activeSession = activeOrRes.find(a => a.system === sysId && a.status === 'Active');
-                
-                if (e.shiftKey) {
-                    if (activeSession) triggerCheckoutModalFromRef(activeSession);
-                } else {
-                    if (activeSession) {
-                        setIsBookingMode(true); setName(''); setDur(1); setExtra(0); setModal({ type: 'checkin', sys: SYSTEMS[num-1], hasActive: true });
-                    } else {
-                        const n = new Date(); setTime(`${String(n.getHours()).padStart(2,'0')}:${String(n.getMinutes()).padStart(2,'0')}`); 
-                        setIsBookingMode(false); setName(''); setDur(1); setExtra(0); setModal({ type: 'checkin', sys: SYSTEMS[num-1], hasActive: false });
-                    }
-                }
-                return;
-            }
-        }
-
-        const key = e.key.toLowerCase();
-        if (['f','c','m','p','i','v','r'].includes(key)) {
-            e.preventDefault(); 
-            switch (key) {
-                case 'f': setCart([]); setFnbPayMethod('Cash'); setFnbSplitCash(0); setModal({ type: 'fnb', isWalkin: true }); break;
-                case 'c': if (!stateRef.current.isProcessing) document.getElementById('btn-close-day')?.click(); break;
-                case 'm': setMemberReport(''); setModal({ type: 'members_hub' }); break;
-                case 'p': setKhataReport(null); setModal({ type: 'khata_hub' }); break;
-                case 'i': window.location.href = '/vault/inventory'; break;
-                case 'v': window.location.href = '/vault'; break;
-                case 'r': window.location.href = '/vault/ledger'; break;
-            }
-        }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
-
-  useEffect(() => {
-    document.body.style.overflow = 'auto'; 
-    document.documentElement.style.overflow = 'auto';
-    return () => { 
-        document.body.style.overflow = 'auto'; 
-        document.documentElement.style.overflow = 'auto'; 
-    };
-  }, []);
-
-  useEffect(() => {
-    setCurrentTime(new Date());
-    const clockInterval = setInterval(() => setCurrentTime(new Date()), 1000);
-    fetchSessions(); fetchInventory(); fetchBalances();
-    const refreshInterval = setInterval(() => { fetchSessions(); fetchBalances(); }, 30000);
-    return () => { clearInterval(clockInterval); clearInterval(refreshInterval); };
-  }, []);
-
-  useEffect(() => {
-    if (!currentTime || sessions.length === 0) return;
-    sessions.filter(s => s.status === 'Active').forEach(s => {
-       if (!s.entry_time) return;
-       const endTime = parse12HourToDate(s.entry_time, s.date).getTime() + (s.duration * 3600000);
-       const timeLeftMins = (endTime - currentTime.getTime()) / 60000;
-       if (timeLeftMins <= 5.05 && timeLeftMins > 0 && !notifiedRef.current.has(s.id)) {
-         notifiedRef.current.add(s.id); playAlertSound();
-       }
-       // 🟢 OVERDUE: double-beep the moment time is up, then again every 3 minutes until extended or checked out.
-       if (timeLeftMins <= 0) {
-         const lastBeep = overdueAlertRef.current[s.id] || 0;
-         if (currentTime.getTime() - lastBeep >= 180000) {
-           overdueAlertRef.current[s.id] = currentTime.getTime();
-           playAlertSound(); setTimeout(playAlertSound, 350);
-         }
-       } else {
-         delete overdueAlertRef.current[s.id];
-       }
-    });
-  }, [currentTime, sessions]);
-
-  // Clear the "paid upfront" boxes every time the check-in window opens.
-  useEffect(() => {
-    if (modal && modal.type === 'checkin') { setAdvAmount(''); setAdvMethod('Cash'); }
-  }, [modal?.type]);
-
-  async function fetchSessions() {
-    const { data: activeData } = await supabase.from('sales').select('*').in('status', ['Active', 'Hold', 'Reserved']);
-    if (activeData) setSessions(activeData); 
-  }
-
-  async function fetchBalances() {
-    const { data } = await supabase.from('customer_balances').select('*');
-    if (data) {
-      const balMap: Record<string, number> = {};
-      data.forEach(d => { balMap[d.customer_name] = Number(d.due_amount); });
-      setBalances(balMap);
-    }
-  }
-
-  async function fetchInventory() {
-    const { data } = await supabase.from('inventory').select('*');
-    if (data) {
-      const mappedMenu = data.map(item => ({ id: item.id, name: item.item_name, category: item.category, price: item.selling_price, cost: item.cost_price, stock: item.stock_level }));
-      mappedMenu.sort((a, b) => a.name.localeCompare(b.name));
-      setCafeMenu(mappedMenu);
-      
-      const uniqueCats = Array.from(new Set(mappedMenu.map(item => item.category))) as string[];
-      uniqueCats.sort((a, b) => a.localeCompare(b));
-      setCategories(uniqueCats);
-      
-      if (uniqueCats.length > 0) setFnbCategory(uniqueCats[0]);
-    }
-  }
-
-  const getHoldSessions = (sessionId: number) => sessions.filter(s => s.status === 'Hold' && s.method === `LinkedTo:${sessionId}`);
-  const isSessionValid = (sessionId: number) => sessions.some(s => s.id === sessionId && (s.status === 'Active' || s.status === 'Hold' || s.status === 'Reserved'));
+  useEffect(() => { if (isUnlocked) load(); }, [isUnlocked]);
 
   const handleLogin = async (e: any) => {
     e.preventDefault();
-    try {
-      const msgBuffer = new TextEncoder().encode(password);
-      const hashBuffer = await crypto.subtle.digest('SHA-256', msgBuffer);
-      const hashArray = Array.from(new Uint8Array(hashBuffer));
-      const hashHex = hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
-      if (hashHex === 'a36aef5a11c4073fbe60314fc9df530a9d5f986533594d1f5190742ff9e0e408') {
-        setIsAuthenticated(true);
-      } else { alert('Incorrect Password'); }
-    } catch (err) { console.error("Auth Error"); }
+    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(pin));
+    const hex = Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('');
+    if (hex === PIN_HASH) setIsUnlocked(true); else alert('Unauthorized Access');
   };
 
-  const handleCheckIn = async () => {
-    if (isProcessing) return; setIsProcessing(true);
-    const finalPrice = getPrice(modal.sys.type, dur, extra);
-    const advance = Math.min(Math.max(0, Math.round(Number(advAmount) || 0)), finalPrice);
-    const payload: any = { customer: name || 'Guest', system: modal.sys.id, duration: dur, total: finalPrice, status: (isBookingMode || modal.hasActive) ? 'Reserved' : 'Active', entry_time: format12Hour(time), date: getTodayString(), fnb_total: 0, method: 'Pending', fnb_items: "" };
-    if (advance > 0) {
-      if (advMethod === 'UPI') payload.paid_upi = advance; else payload.paid_cash = advance;
+  const R = useMemo(() => rangeFor(period, today, cs, ce), [period, today, cs, ce]);
+  const cur = useMemo(() => figures(R.a, R.b, sales, cafe, exp, loans, invs), [R, sales, cafe, exp, loans, invs]);
+  const life = useMemo(() => figures('2000-01-01', today, sales, cafe, exp, loans, invs), [sales, cafe, exp, loans, invs, today]);
+  const sinceStart = useMemo(() => figures(BUSINESS_START, today, sales, cafe, exp, loans, invs), [sales, cafe, exp, loans, invs, today]);
+  const moveSinceAnchor = useMemo(() => figures(addDays(ANCHOR.date, 1), today, sales, cafe, exp, loans, invs), [sales, cafe, exp, loans, invs, today]);
+
+  // Month by month, from business start to this month
+  const months = useMemo(() => {
+    const out: any[] = []; let m = monthStart(BUSINESS_START); const cur0 = monthStart(today); let guard = 0;
+    while (m <= cur0 && guard < 60) {
+      const f = figures(m, monthEnd(m), sales, cafe, exp, loans, invs);
+      out.push({ key: m, label: monthLabel(m), sales: f.salesRec, ...f, profit: f.net });
+      m = shiftMonth(m, 1); guard++;
     }
-    const { error } = await supabase.from('sales').insert([payload]);
-    if (error) {
-      alert(advance > 0
-        ? "Could not save this with the upfront payment. Nothing was saved.\n\nPlease make sure the one-time database step (paid_cash / paid_upi columns) has been done."
-        : "Could not save this. Please try again.");
-      setIsProcessing(false); return;
+    return out;
+  }, [sales, cafe, exp, loans, invs, today]);
+
+  // Cost recovered and roadmap
+  const investTotal = invs.reduce((s: number, i: any) => s + num(i.cost), 0);
+  const recovered = Math.max(0, sinceStart.net);
+  const pct = investTotal > 0 ? Math.min(100, (recovered / investTotal) * 100) : 0;
+  const toGo = Math.max(0, investTotal - recovered);
+  const fullMonths = months.filter((m) => m.key < monthStart(today));
+  const lastThree = fullMonths.slice(-3);
+  const avgMonthly = lastThree.length ? lastThree.reduce((s, m) => s + m.profit, 0) / lastThree.length : 0;
+  const monthsLeft = avgMonthly > 0 ? Math.ceil(toGo / avgMonthly) : null;
+  const finishDate = monthsLeft !== null ? (() => { const [y, mo] = today.split('-').map(Number); const t = new Date(Date.UTC(y, mo - 1 + monthsLeft, 1)); return t.toLocaleString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' }); })() : null;
+  const milestones = [25, 50, 75, 100];
+
+  const cashNow = ANCHOR.bank + ANCHOR.cash + moveSinceAnchor.actual;
+  const borrowed = loans.reduce((s: number, l: any) => s + num(l.principal), 0);
+  const repaid = life.loanPaid;
+  const owed = borrowed - repaid;
+
+  const cardRows = useMemo(() => exp.filter((e: any) => isCard(e) && kindOf(e.category) !== 'cardpay')
+    .map((e: any) => ({ ...e, _d: dayOf(e, 'expense_date'), _a: num(e.amount) }))
+    .filter((e: any) => e._d).sort((a: any, b: any) => (a._d < b._d ? -1 : 1)), [exp]);
+  const unpaidCard = useMemo(() => {
+    let remaining = life.cardPaid; const out: any[] = [];
+    cardRows.forEach((r: any) => { const cover = Math.min(r._a, remaining); remaining -= cover; if (r._a - cover > 0.005) out.push({ ...r, _open: r._a - cover }); });
+    return out;
+  }, [cardRows, life.cardPaid]);
+  const statements = useMemo(() => {
+    const m: Record<string, { due: string; total: number; items: any[] }> = {};
+    unpaidCard.forEach((r: any) => { const due = statementDue(r._d); (m[due] = m[due] || { due, total: 0, items: [] }); m[due].total += r._open; m[due].items.push(r); });
+    return Object.keys(m).sort().map((k) => m[k]);
+  }, [unpaidCard]);
+  const nextStatement = statements.find((s) => s.due >= today) || null;
+  const cardUnpaidTotal = unpaidCard.reduce((s: number, r: any) => s + r._open, 0);
+
+  const catRows = useMemo(() => {
+    const m: Record<string, number> = {};
+    exp.forEach((e: any) => { const d = dayOf(e, 'expense_date'); if (!d || d < R.a || d > R.b) return; if (kindOf(e.category) !== 'opex') return; m[e.category] = (m[e.category] || 0) + num(e.amount); });
+    return Object.keys(m).map((k) => [k, m[k]] as [string, number]).sort((a, b) => b[1] - a[1]);
+  }, [exp, R]);
+  const catMax = Math.max(1, ...catRows.map((r) => r[1]));
+
+  const stockRows = useMemo(() => {
+    const m: Record<string, number> = {};
+    exp.forEach((e: any) => { const d = dayOf(e, 'expense_date'); if (!d || d < R.a || d > R.b) return; if (kindOf(e.category) !== 'stock') return; m[e.category] = (m[e.category] || 0) + num(e.amount); });
+    return Object.keys(m).map((k) => [k, m[k]] as [string, number]).sort((a, b) => b[1] - a[1]);
+  }, [exp, R]);
+  const stockMax = Math.max(1, ...stockRows.map((r) => r[1]));
+
+  const recent = useMemo(() => exp.filter((e: any) => dayOf(e, 'expense_date')).slice().sort((a: any, b: any) => (dayOf(b, 'expense_date') < dayOf(a, 'expense_date') ? -1 : 1)).slice(0, 40), [exp]);
+
+  // Side-by-side with the old method: stock bought was treated as an expense
+  const oldProfit = cur.salesRec - cur.opexAll - cur.stockAll;
+  const oldLifetime = life.salesRec - life.opexAll - life.stockAll;
+
+  const doSave = async () => {
+    if (busy) return;
+    const amt = num(form.amount);
+    if (!form.date) { setMsg({ ok: false, text: 'Please choose a date.' }); return; }
+    if (!(amt > 0)) { setMsg({ ok: false, text: 'Please enter an amount.' }); return; }
+    if (form.type === 'Investment' && !form.item.trim()) { setMsg({ ok: false, text: 'Please type what you bought.' }); return; }
+    if (form.type === 'New loan' && !form.item.trim()) { setMsg({ ok: false, text: 'Please type the lender name.' }); return; }
+    if (form.type !== 'Expense' && form.type !== 'Income' && form.type !== 'Investment' && form.type !== 'New loan' && form.method === 'Credit Card') { setMsg({ ok: false, text: 'Use Cash, UPI or Bank for this type.' }); return; }
+    if (looksDuplicate() && !window.confirm('This looks like an entry you already added (same name, amount and date). Save it again anyway?')) return;
+    setBusy(true);
+    let res: any;
+    if (form.type === 'Investment') res = await supabase.from('investments').insert([{ item: form.item.trim(), category: form.invCategory, cost: amt, purchase_date: form.date, note: form.description || null }]);
+    else if (form.type === 'New loan') res = await supabase.from('loans').insert([{ lender: form.item.trim(), principal: amt, start_date: form.date, purpose: form.description || null }]);
+    else if (form.type === 'Income') res = await supabase.from('sales').insert([{ date: form.date, customer: form.description || 'Manual Income Entry', system: 'Manual', duration: 0, total: amt, fnb_total: 0, status: 'Completed', method: form.method }]);
+    else {
+      const catMap: Record<string, string> = { 'Loan repayment': 'Loan Repayment', 'Card bill payment': 'Card Bill Payment', 'Drawings': 'Self Drawn', 'Deposit to bank': 'Deposit to Bank', 'Owner money in': 'Owner Capital In' };
+      const category = form.type === 'Expense' ? form.category : catMap[form.type];
+      res = await supabase.from('expenses').insert([{ expense_date: form.date, category, description: form.description || null, amount: amt, payment_method: form.method, status: form.type === 'Expense' ? form.status : 'Paid', supplier: form.supplier.trim() || null }]);
     }
-    setModal(null); setName(''); setDur(1); setExtra(0); setAdvAmount(''); setAdvMethod('Cash'); await fetchSessions(); setIsProcessing(false);
+    setBusy(false);
+    if (res && res.error) { setMsg({ ok: false, text: 'Not saved. ' + res.error.message }); return; }
+    setMsg({ ok: true, text: 'Saved.' });
+    setForm({ ...blankForm(), type: form.type, category: form.category, method: form.method, status: form.status, invCategory: form.invCategory });
+    load();
   };
 
-  const handleStartReservation = async (id: number) => {
-    if (isProcessing) return; setIsProcessing(true);
-    const now = new Date();
-    await supabase.from('sales').update({ status: 'Active', entry_time: format12Hour(`${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}`) }).eq('id', id);
-    await fetchSessions(); setIsProcessing(false);
+  const save = async () => {
+    if (savingRef.current) return;
+    savingRef.current = true;
+    try { await doSave(); } finally { savingRef.current = false; }
   };
 
-  const handleCancelReservation = async (id: number) => {
-    if (!window.confirm("Cancel this booking?")) return;
-    if (isProcessing) return; setIsProcessing(true);
-    const booking = sessionsRef.current.find(x => x.id === id);
-    const adv = booking ? paidOf(booking) : 0;
-    if (booking && adv > 0) {
-      const giveBack = window.confirm(`This booking has ₹${adv} paid in advance.\n\nOK = Return the money to the customer\nCancel = Keep it as today's income`);
-      if (!giveBack) {
-        const kc = Number(booking.paid_cash || 0); const ku = Number(booking.paid_upi || 0);
-        const keptMethod = (kc > 0 && ku > 0) ? `Split|${kc}|${ku}` : (ku > 0 ? 'UPI' : 'Cash');
-        const { error } = await supabase.from('cafe_orders').insert({ date: getTodayString(), items: `[Retail] Booking advance kept: ${booking.customer}`, total_revenue: adv, total_cost: 0, profit: adv, method: keptMethod });
-        if (error) { alert("Could not record the kept advance, so the booking was NOT cancelled. Please try again."); setIsProcessing(false); return; }
-      }
-    }
-    await supabase.from('sales').delete().eq('id', id);
-    await fetchSessions(); setIsProcessing(false);
+  // Warn if the same investment or loan is already in the list
+  const looksDuplicate = (): boolean => {
+    const amt = num(form.amount);
+    if (form.type === 'Investment') return invs.some((i: any) => String(i.item).trim().toLowerCase() === form.item.trim().toLowerCase() && num(i.cost) === amt && i.purchase_date === form.date);
+    if (form.type === 'New loan') return loans.some((l: any) => String(l.lender).trim().toLowerCase() === form.item.trim().toLowerCase() && num(l.principal) === amt && l.start_date === form.date);
+    return false;
   };
 
-  const handleCollectPayment = async () => {
-    if (isProcessing || !modal || modal.type !== 'collect') return;
-    const amt = Math.round(Number(collectAmount) || 0);
-    if (amt <= 0) { alert("Please enter the amount received."); return; }
-    setIsProcessing(true);
-    const fresh = sessionsRef.current.find(x => x.id === modal.session.id) || modal.session;
-    const update: any = collectMethod === 'UPI'
-      ? { paid_upi: Number(fresh.paid_upi || 0) + amt }
-      : { paid_cash: Number(fresh.paid_cash || 0) + amt };
-    const { error } = await supabase.from('sales').update(update).eq('id', fresh.id);
-    if (error) {
-      alert("Could not save the payment. Nothing was changed.\n\nPlease make sure the one-time database step (paid_cash / paid_upi columns) has been done.");
-      setIsProcessing(false); return;
-    }
-    setModal(null); setCollectAmount(''); setCollectMethod('Cash');
-    await fetchSessions(); setIsProcessing(false);
+  const saveLog = async (r: any) => {
+    const v = logVals;
+    const upd = { expense_date: v.expense_date, category: v.category, description: v.description || null, amount: num(v.amount), payment_method: v.payment_method, status: v.status, supplier: v.supplier || null };
+    if (!upd.expense_date || !(upd.amount > 0) || !upd.category) { alert('Date, category and amount are required.'); return; }
+    const res: any = await supabase.from('expenses').update(upd).eq('id', r.id);
+    if (res && res.error) { alert('Not saved: ' + res.error.message); return; }
+    setLogEdit(null); load();
   };
 
-  const handleEditSetup = async () => {
-    if (isProcessing) return; setIsProcessing(true);
-    const newTotal = getPrice(modal.sys.type, dur, extra);
-    await supabase.from('sales').update({ 
-        customer: editName, 
-        duration: dur, 
-        total: newTotal,
-        entry_time: format12Hour(editTime24) 
-    }).eq('id', modal.session.id);
-    setModal(null); await fetchSessions(); setIsProcessing(false);
+  const closeBad = async (name: string, amount: number) => {
+    if (busy) return;
+    if (!window.confirm(`Close ${name}'s ₹${inr(amount)} as bad debt?\n\nIt will be removed from what is owed to you. Nothing else changes in your sales, cash or profit.`)) return;
+    setBusy(true);
+    const ins: any = await supabase.from('bad_debts').insert([{ customer_name: name, amount, closed_date: today }]);
+    if (ins && ins.error) { setBusy(false); alert('Not closed. Please make sure the bad_debts table is set up.\n\n' + ins.error.message); return; }
+    const del: any = await supabase.from('customer_balances').delete().eq('customer_name', name);
+    setBusy(false);
+    if (del && del.error) { alert('Recorded, but the balance could not be removed: ' + del.error.message); }
+    load();
   };
 
-  const handleExtend = async () => {
-    if (isProcessing) return; setIsProcessing(true);
-    if (!isSessionValid(modal.session.id)) { setModal(null); await fetchSessions(); setIsProcessing(false); return; }
-    const newDur = modal.session.duration + extendDur;
-    const currentExtra = getExtraFromTotal(modal.sys.type, modal.session.duration, Number(modal.session.total));
-    const isHybrid = Number(modal.session.total) !== getPrice(modal.sys.type, modal.session.duration, currentExtra);
-    
-    let newTotal = 0;
-    if (extendDur < 0) {
-        const normalOld = getPrice(modal.sys.type, modal.session.duration, editExtra);
-        const normalNew = getPrice(modal.sys.type, newDur, editExtra);
-        newTotal = Number(modal.session.total) + (normalNew - normalOld);
-    } else if (isHybrid || (modal.sys.type === 'PS5' && editExtra !== currentExtra)) {
-        const addedCost = getPrice(modal.sys.type, extendDur, editExtra);
-        newTotal = Number(modal.session.total) + addedCost;
-    } else {
-        newTotal = getPrice(modal.sys.type, newDur, editExtra);
-    }
-    
-    notifiedRef.current.delete(modal.session.id);
-    await supabase.from('sales').update({ duration: newDur, total: newTotal }).eq('id', modal.session.id);
-    setModal(null); await fetchSessions(); setIsProcessing(false);
+  const removeExpense = async (id: any) => {
+    if (!window.confirm('Delete this entry? This cannot be undone.')) return;
+    await supabase.from('expenses').delete().eq('id', id); load();
   };
 
-  // A first name is enough. A surname is asked for only when another customer already has the same first name.
-  const nameNeedsSurname = async (candidate: string): Promise<boolean> => {
-    const c = String(candidate || '').trim();
-    if (!c || isFullName(c)) return false;
-    const firstOf = (n: string) => String(n || '').trim().split(/\s+/)[0].toLowerCase();
-    const { data: sold } = await supabase.from('sales').select('customer').limit(10000);
-    const { data: bal } = await supabase.from('customer_balances').select('customer_name');
-    const names = [...(sold || []).map((r: any) => String(r.customer || '')), ...(bal || []).map((r: any) => String(r.customer_name || ''))];
-    return names.some((n) => {
-      const t = n.trim();
-      return t !== '' && t.toLowerCase() !== 'guest' && t.toLowerCase() !== c.toLowerCase() && firstOf(t) === firstOf(c);
-    });
+  const payStatement = async (s: any) => {
+    if (busy || !window.confirm(`Record a card payment of ₹${inr(s.total)} for the bill due ${fmtDay(s.due)}?`)) return;
+    setBusy(true);
+    const res: any = await supabase.from('expenses').insert([{ expense_date: today, category: 'Card Bill Payment', description: `Card bill due ${s.due}`, amount: Math.round(s.total * 100) / 100, payment_method: 'Bank', status: 'Paid' }]);
+    setBusy(false);
+    if (res && res.error) { alert('Not saved: ' + res.error.message); return; }
+    load();
   };
 
-  const handleCheckout = async () => {
-    if (isProcessing) return;
-
-    const sessionsToClose = [...getHoldSessions(modal.session.id), modal.session];
-    const prevDue = Number(modal.prevDue || 0);
-    const finalTotal = Math.max(0, Number(manualTotal) || 0);
-    if (!useKhata && finalTotal > 0 && !['Cash', 'UPI', 'Split Payment'].includes(payMethod)) { alert('Please choose Cash, UPI or Split before closing.'); return; }
-
-    // A NEW Khata needs the customer's full name (an existing Khata already has its name on file).
-    const originalName = String(modal.session.customer || '');
-    const typedName = String(khataName || '').trim();
-    const khataKey = (prevDue > 0 || isFullName(originalName)) ? originalName : (typedName || originalName);
-
-    // 1) Money received RIGHT NOW (separate from any advance already paid on the sessions)
-    let newCashNow = 0; let newUpiNow = 0; let newDueAmount = 0;
-    if (useKhata) {
-        let cashReceived = Math.max(0, Number(checkoutCash) || 0);
-        let upiReceived = Math.max(0, Number(checkoutUPI) || 0);
-        let change = cashReceived + upiReceived - finalTotal;
-        if (change > 0) {
-            const fromCash = Math.min(cashReceived, change); cashReceived -= fromCash; change -= fromCash;
-            upiReceived -= Math.min(upiReceived, change);
-        }
-        newCashNow = cashReceived; newUpiNow = upiReceived;
-        newDueAmount = Math.max(0, finalTotal - newCashNow - newUpiNow);
-    } else {
-        const splitC = Math.min(Math.max(0, Number(splitCash) || 0), finalTotal);
-        newCashNow = payMethod === 'Split Payment' ? splitC : (payMethod === 'Cash' ? finalTotal : 0);
-        newUpiNow = payMethod === 'Split Payment' ? (finalTotal - splitC) : (payMethod === 'UPI' ? finalTotal : 0);
-    }
-
-    if (newDueAmount > 0 && prevDue === 0 && !String(khataKey || '').trim()) {
-        alert("Please type the customer's name for Khata.");
-        return;
-    }
-    if (newDueAmount > 0 && prevDue === 0 && await nameNeedsSurname(khataKey)) {
-        alert("Another customer already has this first name.\n\nPlease type the surname too (for example 'Rohan Patil') so the two Khata accounts stay separate.");
-        return;
-    }
-
-    // 2) Work out where every rupee goes (nothing is saved yet)
-    const advCashTotal = sessionsToClose.reduce((sum, x) => sum + Number(x.paid_cash || 0), 0);
-    const advUpiTotal = sessionsToClose.reduce((sum, x) => sum + Number(x.paid_upi || 0), 0);
-    const advanceTotal = advCashTotal + advUpiTotal;
-
-    const expectedTotal = sessionsToClose.reduce((sum, x) => {
-        const gameCost = useMembership ? 0 : Number(x.total);
-        return sum + gameCost + Number(x.fnb_total || 0);
-    }, 0);
-
-    let remainingDifference = Math.max(0, expectedTotal + prevDue - advanceTotal) - finalTotal;
-    let poolCash = advCashTotal + newCashNow;
-    let poolUpi = advUpiTotal + newUpiNow;
-
-    const plan: any[] = [];
-    for (const x of sessionsToClose) {
-      let sGameTotal = useMembership ? 0 : Number(x.total);
-      if (remainingDifference > 0 && !useMembership) {
-          const applicableDiscount = Math.min(sGameTotal, remainingDifference);
-          sGameTotal -= applicableDiscount;
-          remainingDifference -= applicableDiscount;
-      } else if (remainingDifference < 0 && !useMembership) {
-          sGameTotal += Math.abs(remainingDifference);
-          remainingDifference = 0;
-      }
-      const sExpectedTotal = sGameTotal + Number(x.fnb_total || 0);
-      const thisCash = Math.min(sExpectedTotal, poolCash); poolCash -= thisCash;
-      const thisUPI = Math.min(sExpectedTotal - thisCash, poolUpi); poolUpi -= thisUPI;
-      plan.push({ x, sGameTotal, thisCash, thisUPI });
-    }
-
-    // Whatever is left over after paying for the sessions = money for the OLD due (counts as received today)
-    const leftover = poolCash + poolUpi;
-    const dueCollected = Math.min(leftover, prevDue);
-    const dueCash = Math.min(poolCash, dueCollected);
-    const dueUpi = dueCollected - dueCash;
-    const refundDue = leftover - dueCollected;   // customer paid more than needed -> give it back
-
-    if (refundDue > 0) {
-        if (!window.confirm(`The customer has paid ₹${refundDue} more than needed.\n\nReturn ₹${refundDue} to the customer, then press OK to close the session.`)) return;
-    }
-
-    setIsProcessing(true);
-
-    let selectedMemberName = '';
-    const totalHoursPlayed = sessionsToClose.reduce((sum, x) => sum + Number(x.duration), 0);
-    if (useMembership && selectedMemberId) {
-        const memberItem = cafeMenu.find(m => String(m.id) === selectedMemberId);
-        if (memberItem) {
-            selectedMemberName = memberItem.name.split('|')[0].trim();
-            const { data: freshItem } = await supabase.from('inventory').select('stock_level').eq('id', memberItem.id).single();
-            let currentStock = Number(memberItem.stock || 0);
-            if (freshItem && freshItem.stock_level !== undefined && freshItem.stock_level !== null) {
-                currentStock = Number(freshItem.stock_level);
-            }
-            const newStock = Math.max(0, Math.round((currentStock - totalHoursPlayed) * 100) / 100);
-            await supabase.from('inventory').update({ stock_level: newStock }).eq('id', memberItem.id);
-        }
-    }
-
-    // 3) Save
-    for (const item of plan) {
-      let sMethodStr = '';
-      if (useKhata && newDueAmount > 0) {
-         sMethodStr = `Split|${item.thisCash}|${item.thisUPI}`;
-      } else {
-         if (item.thisCash > 0 && item.thisUPI > 0) sMethodStr = `Split|${item.thisCash}|${item.thisUPI}`;
-         else if (item.thisUPI > 0 && item.thisCash === 0) sMethodStr = 'UPI';
-         else sMethodStr = 'Cash';
-      }
-      if (useMembership && selectedMemberName) {
-         sMethodStr = `Member[${selectedMemberName}] | ${sMethodStr}`;
-      }
-      const upd: any = { status: 'Completed', method: sMethodStr, total: item.sGameTotal };
-      if (khataKey !== originalName) upd.customer = khataKey;
-      await supabase.from('sales').update(upd).eq('id', item.x.id);
-      notifiedRef.current.delete(item.x.id);
-    }
-
-    // Old due paid today -> save it as money received today (shows in the Close Day report)
-    if (dueCollected > 0) {
-        const dueMethod = (dueCash > 0 && dueUpi > 0) ? `Split|${dueCash}|${dueUpi}` : (dueUpi > 0 ? 'UPI' : 'Cash');
-        await supabase.from('cafe_orders').insert({
-            date: getTodayString(),
-            items: `[Retail] Khata Paid: ${originalName}`,
-            total_revenue: dueCollected, total_cost: 0, profit: dueCollected,
-            method: dueMethod
-        });
-    }
-
-    if (newDueAmount > 0) {
-        await supabase.from('customer_balances').upsert({ 
-           customer_name: khataKey, 
-           due_amount: newDueAmount 
-        }, { onConflict: 'customer_name' });
-    } else {
-        await supabase.from('customer_balances').delete().eq('customer_name', originalName);
-    }
-    
-    setModal(null); setPayMethod(''); setSplitCash(0); setUseKhata(false); setCheckoutCash(''); setCheckoutUPI(''); setUseMembership(false); setSelectedMemberId(''); setKhataName('');
-    await fetchSessions(); await fetchBalances(); await fetchInventory(); setIsProcessing(false);
-  };
-
-  const handleTransferConfirm = async () => {
-    if (isProcessing) return; setIsProcessing(true);
-    const targetSys = SYSTEMS.find(x => x.id === transferTargetSysId);
-    if (!targetSys) { setIsProcessing(false); return; }
-
-    const activeTargetSession = sessions.find(s => s.status === 'Active' && s.system === transferTargetSysId);
-    const idsToLink = [modal.session.id, ...getHoldSessions(modal.session.id).map(h => h.id)];
-
-    if (activeTargetSession) {
-      for (const id of idsToLink) await supabase.from('sales').update({ status: 'Hold', method: `LinkedTo:${activeTargetSession.id}` }).eq('id', id);
-    } else {
-      const newEntryTime = format12Hour(`${String(new Date().getHours()).padStart(2,'0')}:${String(new Date().getMinutes()).padStart(2,'0')}`);
-      const { data: newSession } = await supabase.from('sales').insert({ customer: modal.session.customer, system: targetSys.id, duration: migrateDur, total: getPrice(targetSys.type, migrateDur, migrateExtra), status: 'Active', entry_time: newEntryTime, date: getTodayString(), fnb_total: 0, method: 'Pending', fnb_items: "" }).select().single();
-      if (newSession) for (const id of idsToLink) await supabase.from('sales').update({ status: 'Hold', method: `LinkedTo:${newSession.id}` }).eq('id', id);
-    }
-    setModal(null); await fetchSessions(); setIsProcessing(false);
-  };
-
-  const handleAddFNB = async () => {
-    if (isProcessing) return; setIsProcessing(true);
-    const cleanCart = cart.filter(item => item.price > 0);
-    
-    const newFnbTotal = cleanCart.reduce((sum, item) => sum + ((item.price || 0) * item.qty), 0);
-    const newFnbCost = cleanCart.reduce((sum, item) => sum + ((item.cost || 0) * item.qty), 0);
-    
-    if (modal.isWalkin) {
-      for (const cartItem of cleanCart) {
-        if (cartItem.stock !== undefined && cartItem.stock !== null) {
-          await supabase.from('inventory').update({ stock_level: cartItem.stock - cartItem.qty }).eq('id', cartItem.id);
-        }
-      }
-      const newNames: string[] = []; cleanCart.forEach(c => { newNames.push(`${c.qty}x ${c.name.replace(/\|/g, '').trim()}`); });
-      const newItemsStr = newNames.join(" | ");
-      let walkinMethod = fnbPayMethod === 'Split Payment' ? `Split|${fnbSplitCash}|${newFnbTotal - fnbSplitCash}` : fnbPayMethod;
-      await supabase.from('cafe_orders').insert({ date: getTodayString(), items: newItemsStr, total_revenue: newFnbTotal, total_cost: newFnbCost, profit: newFnbTotal - newFnbCost, method: walkinMethod });
-    } else {
-      const origCart = (modal.originalCart || []).filter((item: any) => item.price > 0);
-      const oldTotal = origCart.reduce((sum: number, item: any) => sum + ((item.price || 0) * item.qty), 0);
-      const oldCost = origCart.reduce((sum: number, item: any) => sum + ((item.cost || 0) * item.qty), 0);
-      
-      const deltaTotal = newFnbTotal - oldTotal;
-      const deltaCost = newFnbCost - oldCost;
-
-      const deltaItems: Record<string, number> = {};
-      origCart.forEach((c: any) => { deltaItems[c.id] = -(c.qty); });
-      cleanCart.forEach((c: any) => { deltaItems[c.id] = (deltaItems[c.id] || 0) + c.qty; });
-
-      for (const [id, diff] of Object.entries(deltaItems)) {
-        if (diff !== 0) {
-           const item = cafeMenu.find(m => String(m.id) === id || m.name === id);
-           if (item && item.stock !== undefined && item.stock !== null) {
-               await supabase.from('inventory').update({ stock_level: item.stock - diff }).eq('id', item.id);
-           }
-        }
-      }
-
-      const newNames: string[] = []; cleanCart.forEach(c => { newNames.push(`${c.qty}x ${c.name.replace(/\|/g, '').trim()}`); });
-      const newItemsStr = newNames.join(" | ");
-
-      if (deltaTotal !== 0) {
-          const deltaLogNames: string[] = [];
-          for (const [id, diff] of Object.entries(deltaItems)) {
-              if (diff !== 0) {
-                  const itemName = cafeMenu.find(m => String(m.id) === id || m.name === id)?.name || id;
-                  deltaLogNames.push(`${diff > 0 ? '+' : ''}${diff}x ${itemName.replace(/\|/g, '').trim()}`);
-              }
-          }
-          await supabase.from('cafe_orders').insert({ date: getTodayString(), items: `[Tab Update] ${deltaLogNames.join(" | ")}`, total_revenue: deltaTotal, total_cost: deltaCost, profit: deltaTotal - deltaCost, method: 'Tab' });
-      }
-
-      await supabase.from('sales').update({ fnb_total: newFnbTotal, fnb_items: newItemsStr }).eq('id', modal.session.id);
-    }
-    setModal(null); setCart([]); setFnbPayMethod('Cash'); setFnbSplitCash(0); await fetchSessions(); await fetchInventory(); setIsProcessing(false);
-  };
-
-  const handleAddMiscIncome = async () => {
-    if (isProcessing || !miscDesc || !miscAmount) return; 
-    setIsProcessing(true);
-    const amount = Number(miscAmount);
-    let methodStr = miscPayMethod === 'Split Payment' ? `Split|${miscSplitCash}|${amount - miscSplitCash}` : miscPayMethod;
-    await supabase.from('cafe_orders').insert({ date: getTodayString(), items: `[Retail] ${miscDesc}`, total_revenue: amount, total_cost: 0, profit: amount, method: methodStr });
-    setModal(null); setMiscDesc(''); setMiscAmount(''); setMiscPayMethod('Cash'); setMiscSplitCash(0); setIsProcessing(false);
-  };
-
-  const generateKhataReport = async (customerName: string, dueAmount: number) => {
-    setIsProcessing(true);
-    setKhataPayAmount('');
-    
-    const { data } = await supabase.from('sales')
-      .select('*')
-      .eq('customer', customerName)
-      .eq('status', 'Completed')
-      .order('id', { ascending: false })
-      .limit(80);
-
-    // 1) Find sessions that were NOT fully paid when they were closed (newest first)
-    const candidates: any[] = [];
-    (data || []).forEach((sx: any) => {
-        const gameCost = Number(sx.total || 0);
-        const fnbCost = Number(sx.fnb_total || 0);
-        let expected = gameCost + fnbCost;
-        let mRaw = String(sx.method || '').trim();
-        if (mRaw.startsWith('Member[')) {
-            const splitIndex = mRaw.indexOf('] | ');
-            if (splitIndex !== -1) mRaw = mRaw.substring(splitIndex + 4).trim();
-            else mRaw = 'Cash';
-            expected = fnbCost;
-        }
-        let paid = 0;
-        if (mRaw.startsWith('Split|')) {
-            const parts = mRaw.split('|');
-            paid = Number(parts[1] || 0) + Number(parts[2] || 0);
-        } else if (mRaw === 'Cash' || mRaw === 'UPI') {
-            paid = expected;
-        }
-        if (expected > paid) candidates.push({ sx, shortfall: expected - paid });
-    });
-
-    // 2) The current balance is made of the newest unpaid sessions. Walk back until the balance is covered,
-    //    so sessions that were paid later are no longer listed.
-    let remaining = Number(dueAmount);
-    const lines: any[] = [];
-    for (const c of candidates) {
-        if (remaining <= 0) break;
-        const pending = Math.min(c.shortfall, remaining);
-        lines.push({ sx: c.sx, pending, shortfall: c.shortfall });
-        remaining -= pending;
-    }
-    lines.reverse();
-
-    let text = `*📒 Gamerarena Khata / Pending Due*\n`;
-    text += `*Gamer:* ${customerName}\n\n`;
-
-    if (lines.length > 0) {
-       text += `*Pending Sessions:*\n`;
-       lines.forEach(l => {
-          const sx = l.sx;
-          let displayDate = String(sx.date || '').replace(/[\u200E\u200F]/g, '');
-          const parts = displayDate.split(/[-/]/);
-          if (parts.length === 3) {
-              const y = parseInt(parts[0], 10);
-              const m = parseInt(parts[1], 10) - 1;
-              const d = parseInt(parts[2], 10);
-              const dObj = new Date(y, m, d);
-              if (!isNaN(dObj.getTime())) {
-                  displayDate = `${dObj.getDate()} ${dObj.toLocaleString('en-US', { month: 'short' })}`;
-              }
-          }
-          const sessionDur = Number(sx.duration || 0);
-          const gameCost = Number(sx.total || 0);
-          const fnbCost = Number(sx.fnb_total || 0);
-          text += `${displayDate} | ${sx.system} | ${sessionDur} Hrs | Gaming: ₹${gameCost}`;
-          if (fnbCost > 0) text += ` | F&B: ₹${fnbCost}`;
-          if (l.pending < l.shortfall || l.shortfall < gameCost + fnbCost) text += ` | Pending: ₹${l.pending}`;
-          text += `\n`;
-       });
-    }
-    if (remaining > 0) {
-       text += `${lines.length > 0 ? '' : '*Pending:*\n'}Earlier balance: ₹${remaining}\n`;
-    }
-    
-    text += `\n*Total Pending Due: ₹${dueAmount}*\n`;
-    
-    setKhataReport({ name: customerName, amount: dueAmount, text });
-    setIsProcessing(false);
-  };
-
-  const handleSettleKhata = async () => {
-    if (isProcessing || !khataReport) return;
-    const full = Number(khataReport.amount);
-    let pay = String(khataPayAmount).trim() === '' ? full : Math.round(Number(khataPayAmount));
-    if (!(pay > 0)) { alert("Please enter a valid amount."); return; }
-    if (pay > full) { alert(`The pending due is only ₹${full}. Please enter ₹${full} or less.`); return; }
-    setIsProcessing(true);
-    
-    const { error } = await supabase.from('cafe_orders').insert({ 
-        date: getTodayString(), 
-        items: `[Retail] Khata Paid: ${khataReport.name}`, 
-        total_revenue: pay, 
-        total_cost: 0, 
-        profit: pay, 
-        method: khataSettleMethod 
-    });
-    if (error) { alert("Could not save the payment. Nothing was changed."); setIsProcessing(false); return; }
-    
-    if (pay >= full) {
-        await supabase.from('customer_balances').delete().eq('customer_name', khataReport.name);
-    } else {
-        await supabase.from('customer_balances').upsert({ customer_name: khataReport.name, due_amount: full - pay }, { onConflict: 'customer_name' });
-    }
-
-    setKhataReport(null); setKhataPayAmount('');
-    await fetchBalances();
-    setIsProcessing(false);
-  };
-
-  const generateMemberReport = async (memberNameFull: string, hoursLeft: number, sysType: string) => {
-    setIsProcessing(true);
-    const cleanName = memberNameFull.split('|')[0].trim();
-    
-    const memberItem = cafeMenu.find(m => m.name.split('|')[0].trim() === cleanName);
-    let currentHoursLeft = Number(hoursLeft || 0);
-    if (memberItem) {
-       const { data: freshMember } = await supabase.from('inventory').select('stock_level').eq('id', memberItem.id).single();
-       if (freshMember && freshMember.stock_level !== null) {
-          currentHoursLeft = Number(freshMember.stock_level);
-       }
-    }
-
-    const { data } = await supabase.from('sales').select('*').ilike('method', `%Member[${cleanName}]%`).order('date', { ascending: true });
-    
-    let totalUsed = 0;
-    let text = `*🎮 Gamerarena Membership*\n`;
-    text += `*Gamer:* ${cleanName}\n`;
-    text += `*System:* ${sysType}\n\n`;
-    
-    if (data && data.length > 0) {
-       data.forEach(s => {
-          let displayDate = String(s.date || '').replace(/[\u200E\u200F]/g, '');
-          const parts = displayDate.split(/[-/]/);
-          
-          if (parts.length === 3) {
-              const y = parseInt(parts[0], 10);
-              const m = parseInt(parts[1], 10) - 1;
-              const d = parseInt(parts[2], 10);
-              const dObj = new Date(y, m, d);
-              if (!isNaN(dObj.getTime())) {
-                  displayDate = `${dObj.getDate()} ${dObj.toLocaleString('en-US', { month: 'short' })}`;
-              }
-          }
-          
-          const sessionDur = Number(s.duration || 0);
-          text += `${displayDate} | ${s.system} | ${sessionDur} Hrs\n`;
-          totalUsed += sessionDur;
-       });
-    } else {
-       text += `No sessions logged yet.\n`;
-    }
-    
-    totalUsed = Math.round(totalUsed * 100) / 100;
-    currentHoursLeft = Math.round(currentHoursLeft * 100) / 100;
-    const totalPackage = Math.round((totalUsed + currentHoursLeft) * 100) / 100;
-    
-    text += `\n*Total Package:* ${totalPackage} Hrs\n`;
-    text += `*Total Used:* ${totalUsed} Hrs\n`;
-    text += `*Hours Remaining: ${currentHoursLeft} Hrs*\n`;
-    
-    setMemberReport(text);
-    setIsProcessing(false);
-  };
-
-  const getEndOfDaySummary = async () => {
-    setIsProcessing(true);
-    const todayStr = getTodayString();
-    let eodCash = 0; let eodUPI = 0; let pcRev = 0; let ps5Rev = 0; let simRev = 0; let fnbRev = 0; let fnbProfit = 0; let miscRev = 0; let khataRev = 0;
-
-    const { data: todaySales } = await supabase.from('sales').select('*').eq('date', todayStr).eq('status', 'Completed');
-    if (todaySales) {
-      todaySales.forEach(s => {
-         const gameCost = Number(s.total || 0); 
-         const grandTotal = gameCost + Number(s.fnb_total || 0);
-         // Breakup counts only the part of the bill that was actually paid today (unpaid time is not counted)
-         let paidAmt = 0;
-         { const raw = String(s.method || '').trim(); const body = raw.startsWith('Member[') && raw.indexOf('] | ') !== -1 ? raw.substring(raw.indexOf('] | ') + 4).trim() : raw;
-           if (body.startsWith('Split|')) { const pp = body.split('|'); paidAmt = Number(pp[1] || 0) + Number(pp[2] || 0); }
-           else if (body === 'Cash' || body === 'UPI') paidAmt = grandTotal; }
-         const gamePaid = Math.min(gameCost, paidAmt);
-         
-         if (String(s.system).includes('PC')) pcRev += gamePaid;
-         else if (String(s.system).includes('PS')) ps5Rev += gamePaid;
-         else if (String(s.system).includes('SIM')) simRev += gamePaid;
-
-         let mRaw = String(s.method || '').trim();
-         let m = mRaw;
-         
-         if (mRaw.startsWith('Member[')) {
-             const splitIndex = mRaw.indexOf('] | ');
-             if (splitIndex !== -1) m = mRaw.substring(splitIndex + 4).trim();
-             else m = 'Cash'; 
-         }
-
-         if (m.startsWith('Split|')) { 
-             const parts = m.split('|'); 
-             eodCash += Number(parts[1] || 0); 
-             eodUPI += Number(parts[2] || 0); 
-         } 
-         else if (m === 'Cash') eodCash += grandTotal; 
-         else if (m === 'UPI') eodUPI += grandTotal;
-      });
-    }
-
-    const { data: todayCafe } = await supabase.from('cafe_orders').select('*').eq('date', todayStr);
-    if (todayCafe) {
-      todayCafe.forEach(c => {
-         const itemsStr = String(c.items || '');
-         const isRetail = itemsStr.includes('[Retail]');
-
-         if (isRetail) {
-             miscRev += Number(c.total_revenue || 0);
-             if (itemsStr.includes('Khata Paid')) khataRev += Number(c.total_revenue || 0);
-         } else if (c.category !== 'Retail' && c.category !== 'Merch') {
-             fnbRev += Number(c.total_revenue || 0);
-             fnbProfit += isNaN(Number(c.profit)) ? (Number(c.total_revenue || 0) - Number(c.total_cost || 0)) : Number(c.profit);
-         }
-
-         const m = String(c.method || c.payment_method || '').trim();
-         if (m !== 'Tab' && m !== 'tab') {
-            if (m.startsWith('Split|')) { 
-                const parts = m.split('|'); 
-                eodCash += Number(parts[1] || 0); 
-                eodUPI += Number(parts[2] || 0); 
-            } 
-            else if (m === 'Cash') eodCash += Number(c.total_revenue || 0); 
-            else if (m === 'UPI') eodUPI += Number(c.total_revenue || 0);
-         }
-      });
-    }
-
-    // 🟢 Close Day is READ-ONLY: it only shows today's earnings. It never saves or changes anything.
-
-    // Advance money sitting on sessions that are still open (not counted until they close)
-    const advHeld = sessionsRef.current.filter(x => ['Active', 'Reserved', 'Hold'].includes(x.status)).reduce((sum, x) => sum + paidOf(x), 0);
-
-    setModal({ type: 'close_day', eodCash, eodUPI, pcRev, ps5Rev, simRev, fnbRev, fnbProfit, miscRev, khataRev, advHeld });
-    setIsProcessing(false);
-  };
-
-  const totalFloorPending = sessions.filter(s => ['Active', 'Hold'].includes(s.status)).reduce((sum, s) => sum + Number(s.total) + Number(s.fnb_total || 0), 0);
-  const activeOrReserved = sessions.filter(s => ['Active', 'Reserved'].includes(s.status));
-
-  if (!isAuthenticated) {
+  if (!isUnlocked) {
     return (
-      <div className="min-h-screen flex bg-[#05070A] text-white items-center justify-center p-4">
-        <form onSubmit={handleLogin} 
-              className="bg-[#121824] p-6 sm:p-8 rounded-3xl border border-[#1E293B] shadow-2xl w-full max-w-sm text-center">
-            <div className="flex justify-center mb-6"><Lock size={40} className="text-[#00D0FF]"/></div>
-            <h2 className="text-xl sm:text-2xl font-black mb-6">Live Floor Access</h2>
-            <input type="password" placeholder="Enter PIN" className="w-full bg-[#0B0E14] p-4 text-center rounded-xl border border-[#2D3748] focus:border-[#00D0FF] outline-none font-bold tracking-widest mb-4" value={password} onChange={e => setPassword(e.target.value)} />
-            <button type="submit" className="w-full bg-[#00D0FF] text-black py-4 rounded-xl font-black hover:bg-white transition-all">Unlock POS</button>
+      <div className="flex h-screen w-screen bg-[#05070A] text-white items-center justify-center p-4">
+        <form onSubmit={handleLogin} className="bg-[#121824] p-6 sm:p-8 rounded-3xl border border-emerald-500/30 shadow-2xl w-full max-w-sm text-center">
+          <div className="flex justify-center mb-6"><Lock size={40} className="text-emerald-500" /></div>
+          <h2 className="text-xl font-black mb-6">Finance Access</h2>
+          <input type="password" placeholder="Enter PIN" className="w-full bg-[#0B0E14] p-4 text-center rounded-xl border border-[#2D3748] outline-none font-bold tracking-widest mb-4" value={pin} onChange={(e: any) => setPin(e.target.value)} />
+          <button type="submit" className="w-full bg-emerald-500 text-black py-4 rounded-xl font-black">Unlock</button>
         </form>
       </div>
     );
   }
 
+  const profitTone = cur.profit >= 0 ? 'text-emerald-400' : 'text-red-400';
+  const checkOk = Math.abs(cur.gap) < 0.5;
+  const isStockType = form.type === 'Expense' && kindOf(form.category) === 'stock';
+
   return (
-    <>
-      <style dangerouslySetInnerHTML={{__html: `
-        .custom-scrollbar::-webkit-scrollbar { width: 6px; height: 6px; }
-        .custom-scrollbar::-webkit-scrollbar-track { background: transparent; }
-        .custom-scrollbar::-webkit-scrollbar-thumb { background: #1E293B; border-radius: 10px; }
-        .custom-scrollbar::-webkit-scrollbar-thumb:hover { background: #00D0FF; }
-        .hide-scrollbar::-webkit-scrollbar { display: none; }
-        .hide-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
-      `}} />
+    <div className="flex flex-col md:flex-row min-h-screen w-full bg-[#05070A] text-white font-sans">
+      <div className="hidden md:flex w-16 bg-[#0B0E14] border-r border-[#1E293B] flex-col items-center py-4 shrink-0 gap-4">
+        <a href="/" className="p-3 bg-[#1A2235] text-gray-400 hover:text-[#00D0FF] border border-[#2D3748] rounded-xl" title="Live Floor"><Monitor size={20} /></a>
+        <a href="/vault/inventory" className="p-3 bg-[#1A2235] text-gray-400 hover:text-[#00D0FF] border border-[#2D3748] rounded-xl" title="Inventory"><Package size={20} /></a>
+        <a href="/vault" className="p-3 bg-[#1A2235] text-gray-400 hover:text-orange-500 border border-[#2D3748] rounded-xl" title="Master Vault"><BarChart3 size={20} /></a>
+        <div className="p-3 bg-emerald-500/20 text-emerald-400 border border-emerald-500 rounded-xl" title="Finance"><Building2 size={20} /></div>
+      </div>
+      <div className="md:hidden fixed bottom-0 left-0 right-0 h-16 bg-[#0B0E14] border-t border-[#1E293B] flex items-center justify-around z-40">
+        <a href="/" className="p-2.5 text-gray-400" title="Live Floor"><Monitor size={20} /></a>
+        <a href="/vault/inventory" className="p-2.5 text-gray-400" title="Inventory"><Package size={20} /></a>
+        <a href="/vault" className="p-2.5 text-gray-400" title="Master Vault"><BarChart3 size={20} /></a>
+        <div className="p-2.5 text-emerald-400" title="Finance"><Building2 size={20} /></div>
+      </div>
+      <div className="flex-1 min-w-0 p-4 sm:p-8 pb-24 md:pb-8">
+      <div className="max-w-7xl mx-auto flex flex-col gap-5">
 
-      <div className="min-h-screen bg-[#05070A] text-white font-sans pb-20 lg:pb-0 lg:flex lg:flex-row lg:overflow-hidden w-full">
-        
-        {/* DESKTOP SIDEBAR */}
-        <div className="hidden lg:flex w-16 bg-[#0B0E14] border-r border-[#1E293B] flex-col items-center py-4 shrink-0 z-10 gap-4 h-full">
-          <div className="p-3 bg-[#00D0FF]/20 text-[#00D0FF] border border-[#00D0FF] rounded-xl transition-all shadow-[0_0_15px_rgba(0,208,255,0.2)]" title="Live Floor"><Monitor size={20} /></div>
-          <button onClick={() => window.location.href = '/vault/inventory'} className="p-3 bg-[#1A2235] text-gray-400 hover:text-[#00D0FF] hover:border-[#00D0FF] border border-[#2D3748] rounded-xl transition-all shadow-sm" title="Inventory"><Package size={20} /></button>
-          <button onClick={() => window.location.href = '/vault'} className="p-3 bg-[#1A2235] text-gray-400 hover:text-orange-500 hover:border-orange-500 border border-[#2D3748] rounded-xl transition-all shadow-sm" title="Master Vault"><BarChart3 size={20} /></button>
-          <button onClick={() => window.location.href = '/vault/ledger'} className="p-3 bg-[#1A2235] text-gray-400 hover:text-emerald-500 hover:border-emerald-500 border border-[#2D3748] rounded-xl transition-all shadow-sm" title="Finance"><Building2 size={20} /></button>
+        <div className="flex flex-col md:flex-row justify-between md:items-end gap-3">
+          <div>
+            <h1 className="text-2xl sm:text-3xl font-black">Finance <span className="text-emerald-400">Dashboard</span></h1>
+            <p className="text-[11px] text-gray-500 font-bold mt-1">{R.label}: {fmtDay(R.a)} to {fmtDay(R.b)} · business started {fmtDay(BUSINESS_START)}</p>
+          </div>
+          <div className="flex flex-wrap gap-2 items-center">
+            {period === 'Custom' && (<>
+              <input type="date" className={`${inputCls} [color-scheme:dark]`} value={cs} onChange={(e: any) => setCs(e.target.value)} />
+              <input type="date" className={`${inputCls} [color-scheme:dark]`} value={ce} onChange={(e: any) => setCe(e.target.value)} />
+            </>)}
+            <select className={inputCls} value={period} onChange={(e: any) => setPeriod(e.target.value)}>
+              {PERIODS.map((p) => <option key={p} value={p}>{p}</option>)}
+            </select>
+            <a href="/vault/ledger/classic" className="text-[11px] font-black text-gray-300 bg-[#121824] px-3 py-2.5 rounded-xl border border-[#1E293B] hover:text-white">Classic view</a>
+            <button onClick={() => setShowAdd(!showAdd)} className="text-[11px] font-black text-black bg-emerald-500 px-3 py-2.5 rounded-xl flex items-center gap-1"><Plus size={14} /> Add entry</button>
+          </div>
         </div>
 
-        {/* MOBILE BOTTOM NAVIGATION BAR */}
-        <div className="lg:hidden fixed bottom-0 left-0 right-0 h-16 bg-[#0B0E14] border-t border-[#1E293B] flex items-center justify-around z-40 px-2 shadow-2xl">
-          <div className="p-2.5 bg-[#00D0FF]/20 text-[#00D0FF] border border-[#00D0FF] rounded-xl transition-all" title="Live Floor"><Monitor size={20} /></div>
-          <button onClick={() => window.location.href = '/vault/inventory'} className="p-2.5 bg-[#1A2235] text-gray-400 hover:text-[#00D0FF] rounded-xl border border-[#2D3748]" title="Inventory"><Package size={20} /></button>
-          <button onClick={() => window.location.href = '/vault'} className="p-2.5 bg-[#1A2235] text-gray-400 hover:text-orange-500 rounded-xl border border-[#2D3748]" title="Master Vault"><BarChart3 size={20} /></button>
-          <button onClick={() => window.location.href = '/vault/ledger'} className="p-2.5 bg-[#1A2235] text-gray-400 hover:text-emerald-500 rounded-xl border border-[#2D3748]" title="Finance"><Building2 size={20} /></button>
+        <div className="flex items-center gap-2 text-[11px] font-black">
+          <span data-k="cmp-gap" className={checkOk ? 'text-emerald-400' : 'text-red-300'}>{checkOk ? '✓ Cash check: ties out' : `Cash check off by ₹${inr(cur.gap)}`}</span>
         </div>
 
-        {/* MAIN CONTENT AREA */}
-        <div className="w-full max-w-[1600px] mx-auto p-3 lg:flex lg:flex-col lg:h-screen lg:overflow-hidden">
-            
-            {/* HEADER */}
-            <div className="flex flex-col xl:flex-row justify-between items-start xl:items-center gap-3 mb-4 w-full lg:shrink-0 min-w-0">
-              <div className="flex justify-between items-center w-full xl:w-auto">
-                 <h1 className="text-xl sm:text-2xl font-black tracking-tight flex items-center gap-2">Gamerarena <span className="text-[#00D0FF]">POS</span></h1>
-                 <div className="xl:hidden text-right bg-[#121824] px-3 py-1 rounded-lg border border-[#1E293B]">
-                    <p className="text-gray-500 text-[8px] font-black uppercase">Pending</p>
-                    <p className="text-[#FF754C] text-xs font-black">₹{totalFloorPending}</p>
-                 </div>
+        {loadFailed.length > 0 && <div className="bg-red-500/10 border border-red-500/40 text-red-300 text-xs font-bold p-4 rounded-2xl">Could not load: {loadFailed.join(', ')}. Numbers may be incomplete. Reload.</div>}
+
+        {/* HERO: COST RECOVERED */}
+        <div className={`${CARD} border-[#00D0FF]/30`}>
+          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-5">
+            <div>
+              <p className={LABEL}>Cost recovered so far</p>
+              <p data-k="breakeven" className="text-5xl font-black text-[#00D0FF] mt-1">{pct.toFixed(1)}%</p>
+              {investTotal === 0 && <p className="text-xs text-orange-300 font-bold mt-2">No investment entered yet. Add each hardware item (Add entry → Investment) to start the roadmap.</p>}
+              <p className="text-sm font-bold text-gray-300 mt-1">₹{inr(recovered)} earned of ₹{inr(investTotal)} invested · <span className="text-orange-300">₹{inr(toGo)} to go</span></p>
+            </div>
+            <div className="flex-1 max-w-xl">
+              <div className="relative h-5 bg-[#0B0E14] rounded-full border border-[#1E293B]">
+                <div className="absolute inset-y-0 left-0 rounded-full bg-gradient-to-r from-[#00D0FF] to-emerald-400" style={{ width: `${pct}%` }} />
+                {milestones.map((m) => <div key={m} className="absolute top-0 bottom-0 w-px bg-white/30" style={{ left: `${m}%` }} />)}
               </div>
-
-              {/* Swipeable container for mobile */}
-              <div className="flex overflow-x-auto lg:overflow-visible hide-scrollbar gap-2 items-center w-full xl:w-auto pb-1 lg:pb-0 snap-x">
-                <button onClick={() => { setMemberReport(''); setModal({ type: 'members_hub' }); }} className="shrink-0 snap-start flex items-center justify-center gap-1 bg-[#121824] border border-[#1E293B] hover:border-purple-400 hover:text-purple-400 px-3 py-1.5 rounded-xl text-[10px] sm:text-[11px] font-bold transition-all shadow-sm whitespace-nowrap"><Users size={14} /> Members <kbd className="hidden lg:inline-block ml-1 px-1 py-0.5 bg-black/40 border border-[#2D3748] rounded text-[9px] text-gray-500 font-mono">M</kbd></button>
-                <button onClick={() => { setKhataReport(null); setModal({ type: 'khata_hub' }); }} className="shrink-0 snap-start flex items-center justify-center gap-1 bg-[#121824] border border-[#1E293B] hover:border-orange-400 hover:text-orange-400 px-3 py-1.5 rounded-xl text-[10px] sm:text-[11px] font-bold transition-all shadow-sm whitespace-nowrap"><Book size={14} /> Pending Dues <kbd className="hidden lg:inline-block ml-1 px-1 py-0.5 bg-black/40 border border-[#2D3748] rounded text-[9px] text-gray-500 font-mono">P</kbd></button>
-                <button id="btn-close-day" onClick={getEndOfDaySummary} disabled={isProcessing} className="shrink-0 snap-start flex items-center justify-center gap-1 bg-[#121824] border border-[#1E293B] hover:border-emerald-400 hover:text-emerald-400 px-3 py-1.5 rounded-xl text-[10px] sm:text-[11px] font-bold transition-all shadow-sm whitespace-nowrap"><MoonStar size={14} /> Close Day <kbd className="hidden lg:inline-block ml-1 px-1 py-0.5 bg-black/40 border border-[#2D3748] rounded text-[9px] text-gray-500 font-mono">C</kbd></button>
-                <button onClick={() => { setCart([]); setFnbPayMethod('Cash'); setFnbSplitCash(0); setModal({ type: 'fnb', isWalkin: true }); }} className="shrink-0 snap-start flex items-center justify-center gap-1 bg-[#121824] border border-[#1E293B] hover:border-[#00D0FF] hover:text-[#00D0FF] px-3 py-1.5 rounded-xl text-[10px] sm:text-[11px] font-bold transition-all shadow-sm whitespace-nowrap"><ShoppingCart size={14} /> Direct F&B <kbd className="hidden lg:inline-block ml-1 px-1 py-0.5 bg-black/40 border border-[#2D3748] rounded text-[9px] text-gray-500 font-mono">F</kbd></button>
-                <button onClick={() => { setMiscDesc(''); setMiscAmount(''); setMiscPayMethod('Cash'); setMiscSplitCash(0); setModal({ type: 'misc_income' }); }} className="shrink-0 snap-start flex items-center justify-center gap-1.5 bg-[#121824] border border-[#1E293B] hover:border-purple-400 hover:text-purple-400 px-3 py-1.5 rounded-xl text-[10px] sm:text-[11px] font-bold transition-all shadow-sm whitespace-nowrap"><Tag size={14} /> Misc</button>
-
-                <div className="hidden sm:block shrink-0 h-6 w-px bg-[#1E293B] mx-1"></div>
-                {currentTime && <div className="hidden sm:block shrink-0 text-right bg-gradient-to-br from-[#121824] to-[#0B0E14] px-3 py-1 rounded-xl border border-[#1E293B]"><p className="text-gray-500 text-[8px] font-black uppercase tracking-widest mb-0.5">Local Time</p><p className="text-white text-xs font-black tabular-nums tracking-tight leading-none">{currentTime.toLocaleTimeString('en-US', { hour12: true })}</p></div>}
-                <div className="hidden sm:block shrink-0 text-right bg-gradient-to-br from-[#121824] to-[#0B0E14] px-3 py-1 rounded-xl border border-[#1E293B]"><p className="text-gray-500 text-[8px] font-black uppercase tracking-widest mb-0.5">Pending</p><p className="text-[#FF754C] text-xs font-black tabular-nums tracking-tight leading-none">₹{totalFloorPending}</p></div>
+              <div className="relative h-4 text-[10px] font-black text-gray-500 mt-1">{milestones.map((m) => <span key={m} className="absolute -translate-x-1/2" style={{ left: `${m}%` }}>{m}%</span>)}</div>
+              <div className="grid grid-cols-3 gap-3 mt-4 text-center">
+                <div className="bg-[#0B0E14] rounded-xl p-2.5 border border-[#1E293B]"><p className="text-[9px] text-gray-500 font-black uppercase">Avg profit / month</p><p className="font-black text-sm">₹{inr(avgMonthly)}</p></div>
+                <div className="bg-[#0B0E14] rounded-xl p-2.5 border border-[#1E293B]"><p className="text-[9px] text-gray-500 font-black uppercase">Months to go</p><p className="font-black text-sm">{investTotal === 0 ? '—' : toGo === 0 ? 'Done' : monthsLeft ?? '—'}</p></div>
+                <div className="bg-[#0B0E14] rounded-xl p-2.5 border border-[#1E293B]"><p className="text-[9px] text-gray-500 font-black uppercase">Expected finish</p><p className="font-black text-sm">{investTotal === 0 ? '—' : finishDate ?? 'Not at this pace'}</p></div>
               </div>
+              <p className="text-[10px] text-gray-500 font-bold mt-2">Average of your last 3 full months. Changes as your profit changes.</p>
             </div>
-            
-            {/* 🟢 SYSTEM CARDS GRID */}
-            <div ref={fitOuterRef} className="w-full lg:flex-1 lg:min-h-0 lg:overflow-hidden">
-            <div ref={fitInnerRef} className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 lg:gap-3 w-full lg:h-full">
-              {SYSTEMS.map((sys, index) => {
-                const activeSession = activeOrReserved.find(a => a.system === sys.id && a.status === 'Active');
-                const upcomingBookings = activeOrReserved.filter(a => a.system === sys.id && a.status === 'Reserved').sort((a,b) => parse12HourToDate(a.entry_time, a.date).getTime() - parse12HourToDate(b.entry_time, b.date).getTime());
-
-                const holdSessions = activeSession ? getHoldSessions(activeSession.id) : [];
-                const holdNames = holdSessions.map(h => h.system).join(', ');
-                
-                const gamingTotal = Number(activeSession?.total || 0); 
-                const fnbTotal = Number(activeSession?.fnb_total || 0);
-                const holdTotal = holdSessions.reduce((sum, h) => sum + Number(h.total) + Number(h.fnb_total || 0), 0);
-                const grandTotal = gamingTotal + fnbTotal + holdTotal;
-                const advPaid = activeSession ? paidOf(activeSession) + holdSessions.reduce((sum: number, h: any) => sum + paidOf(h), 0) : 0;
-                const pendingDue = Math.max(0, grandTotal - advPaid);
-                
-                const timerInfo = activeSession ? (() => {
-                   const entryTimeStr = activeSession.entry_time;
-                   const durationHrs = activeSession.duration;
-                   if (!entryTimeStr) return { text: '', color: 'text-white', isOverdue: false };
-                   const endTime = parse12HourToDate(entryTimeStr, activeSession.date).getTime() + (durationHrs * 3600000);
-                   const timeLeftMins = (endTime - new Date().getTime()) / 60000;
-                   if (timeLeftMins < 0) return { text: `🚨 ${Math.abs(Math.round(timeLeftMins))}m OVER`, color: 'text-red-400 animate-pulse drop-shadow-[0_0_8px_rgba(248,113,113,0.8)]', isOverdue: true };
-                   if (timeLeftMins <= 5.05) return { text: `⚠️ ${Math.round(timeLeftMins)}m LEFT`, color: 'text-red-400 drop-shadow-[0_0_8px_rgba(248,113,113,0.6)]', isOverdue: false };
-                   if (timeLeftMins <= 10) return { text: `⚠️ ${Math.round(timeLeftMins)}m LEFT`, color: 'text-orange-400', isOverdue: false };
-                   return { text: `⏳ ${Math.round(timeLeftMins)}m LEFT`, color: 'text-[#00D0FF] drop-shadow-[0_0_5px_rgba(0,208,255,0.4)]', isOverdue: false };
-                })() : null;
-                
-                const isOverdue = timerInfo?.isOverdue;
-                const userDue = activeSession ? (balances[activeSession.customer] || 0) : 0;
-
-                return (
-                  <div key={sys.id} className={`flex flex-col p-4 lg:p-2.5 rounded-2xl border transition-all duration-300 lg:h-full min-w-0 bg-[#0B0E14] ${activeSession ? (isOverdue ? 'border-red-500/50 shadow-[0_0_15px_rgba(239,68,68,0.1)]' : 'border-[#00D0FF]/40') : 'border-[#1E293B] hover:border-[#2D3748]'}`}>
-                    
-                    <div className="flex justify-between items-center mb-3 lg:mb-1.5 shrink-0">
-                      <div className="flex items-center gap-2">
-                        <div className={`p-2 rounded-lg ${activeSession ? (isOverdue ? 'bg-red-500/20 text-red-400' : 'bg-[#00D0FF]/20 text-[#00D0FF]') : 'bg-[#1A2235] text-gray-500'}`}><sys.icon size={16}/></div>
-                        <h3 className={`text-base font-black tracking-wide ${activeSession ? 'text-white' : 'text-gray-400'}`}>
-                           {sys.id} <kbd className="hidden lg:inline-block ml-1 px-1.5 py-0.5 bg-black/40 border border-[#2D3748] rounded text-[10px] text-gray-500 font-mono align-middle">{index + 1}</kbd>
-                        </h3>
-                      </div>
-                      <span className={`px-2 py-0.5 rounded-md text-[9px] font-black uppercase tracking-widest shrink-0 ${activeSession ? (isOverdue ? "bg-red-500/20 text-red-400 border border-red-500/30" : "bg-[#00D0FF]/20 text-[#00D0FF] border border-[#00D0FF]/30") : "bg-[#1A2235] text-gray-500 border border-[#2D3748]"}`}>
-                        {activeSession ? "ACTIVE" : "FREE"}
-                      </span>
-                    </div>
-
-                    {activeSession ? (
-                      <div className="flex flex-col gap-3 lg:gap-1.5 lg:flex-1 lg:min-h-0">
-                          <div className="flex justify-between items-start gap-2 shrink-0">
-                             <div className="min-w-0 flex-1 flex flex-col justify-center">
-                                <p className="font-black text-white text-sm flex items-center gap-1.5">
-                                  <User size={12} className={`shrink-0 ${isOverdue ? 'text-red-400' : 'text-[#00D0FF]'}`}/> 
-                                  <span className="truncate pr-1">{activeSession.customer}</span>
-                                  {userDue > 0 && <span className="bg-orange-500/20 text-orange-400 px-1 py-0.5 rounded text-[7px] uppercase tracking-widest font-black shrink-0 border border-orange-500/30">Due: ₹{userDue}</span>}
-                                </p>
-                                <div className="flex items-center gap-1.5 text-gray-400 text-xs font-bold mt-1 shrink-0">
-                                    <Clock size={12}/> {activeSession.entry_time} <span className="text-[#1E293B]">|</span> {activeSession.duration} Hrs
-                                </div>
-                             </div>
-                             
-                             <div className={`text-base lg:text-sm font-black bg-black/60 px-2.5 py-1.5 lg:py-1 rounded-lg border shadow-sm tracking-wide whitespace-nowrap shrink-0 ${timerInfo?.color} ${isOverdue ? 'border-red-500/50' : 'border-[#00D0FF]/40'}`}>
-                                 {timerInfo?.text}
-                             </div>
-                          </div>
-                          
-                          <div className={`rounded-xl p-2 sm:p-3 lg:p-2 border ${isOverdue ? 'bg-red-950/30 border-red-900/50' : 'bg-[#05070A]/50 border-[#1E293B]'} flex flex-col justify-between shrink-0`}>
-                            <div className="space-y-1">
-                                {holdTotal > 0 && (
-                                  <div className="flex justify-between items-center text-[10px] font-bold text-orange-400 bg-orange-500/10 px-2 py-1 rounded-lg">
-                                    <span>Hold ({holdNames})</span><span>₹{holdTotal}</span>
-                                  </div>
-                                )}
-                                <div className="flex justify-between items-center text-[11px] font-bold text-gray-400 px-1">
-                                  <span>Gaming Cost</span><span className="text-white">₹{gamingTotal}</span>
-                                </div>
-                                
-                                <button onClick={() => openFnbForSession(activeSession)} className="w-full flex justify-between items-center text-[11px] font-bold text-gray-400 hover:text-[#00D0FF] hover:bg-[#00D0FF]/10 px-1 py-1.5 lg:py-0.5 rounded-lg transition-all cursor-pointer group">
-                                  <span className="flex items-center gap-1.5"><ShoppingCart size={14} className="group-hover:text-[#00D0FF]" /> Add F&B</span>
-                                  <span className="text-white group-hover:text-[#00D0FF]">₹{fnbTotal}</span>
-                                </button>
-                                {advPaid > 0 && (
-                                  <div className="flex justify-between items-center text-[11px] font-bold text-emerald-400 px-1">
-                                    <span>Paid</span><span>₹{advPaid}{advPaid > grandTotal ? ` (return ₹${advPaid - grandTotal})` : ''}</span>
-                                  </div>
-                                )}
-                            </div>
-                            
-                            <div className={`flex justify-between items-center pt-2 mt-2 lg:pt-1 lg:mt-1 border-t ${isOverdue ? 'border-red-900/50' : 'border-[#1E293B]'}`}>
-                              <span className="flex items-center gap-2 px-1">
-                                <span className="text-[10px] uppercase tracking-widest text-gray-500 font-bold">{advPaid > 0 ? (pendingDue === 0 ? 'Paid in Full' : 'Pending') : 'Total Due'}</span>
-                                {pendingDue > 0 && (
-                                  <button onClick={() => openCollect(activeSession, grandTotal, advPaid, pendingDue)} className="text-[9px] font-black uppercase bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 px-1.5 py-0.5 rounded hover:bg-emerald-500 hover:text-black transition-all" title="Record a payment received now">+ Collect</button>
-                                )}
-                              </span>
-                              <span className={`text-2xl sm:text-3xl lg:text-2xl font-black px-1 ${(advPaid > 0 && pendingDue === 0) ? 'text-emerald-400 drop-shadow-[0_0_8px_rgba(52,211,153,0.8)]' : isOverdue ? 'text-red-400 drop-shadow-[0_0_8px_rgba(248,113,113,0.8)]' : 'text-[#00D0FF] drop-shadow-[0_0_8px_rgba(0,208,255,0.8)]'}`}>₹{pendingDue}</span>
-                            </div>
-                          </div>
-
-                          <div className="flex flex-col gap-2 lg:gap-1 shrink-0 mt-auto pt-2 lg:pt-1">
-                            <button onClick={() => triggerCheckoutModalFromRef(activeSession)} className={`w-full text-black py-2 lg:py-1.5 rounded-xl font-black text-xs sm:text-sm transition-all ${isOverdue ? 'bg-red-500 hover:bg-white' : 'bg-[#00D0FF] hover:bg-white'}`}>
-                               Checkout & Pay <kbd className="hidden lg:inline-block ml-1 px-1.5 py-0.5 bg-black/20 border border-black/30 rounded text-[9px] font-mono">⇧{index + 1}</kbd>
-                            </button>
-                            
-                            <div className="grid grid-cols-3 gap-2 lg:gap-1">
-                               <button onClick={() => { setTransferTargetSysId(''); setMigrateDur(1); setMigrateExtra(0); setModal({ type: 'transfer', session: activeSession }); }} className="bg-[#1A2235] hover:bg-white hover:text-black text-gray-400 py-1.5 lg:py-1 rounded-lg border border-[#2D3748] transition-all flex justify-center items-center" title="Transfer"><ArrowRightLeft size={14}/></button>
-                               
-                               <button onClick={() => { 
-                                   setEditName(activeSession.customer); 
-                                   setDur(activeSession.duration); 
-                                   setExtra(getExtraFromTotal(sys.type, activeSession.duration, Number(activeSession.total))); 
-                                   setEditTime24(`${String(parse12HourToDate(activeSession.entry_time, activeSession.date).getHours()).padStart(2,'0')}:${String(parse12HourToDate(activeSession.entry_time, activeSession.date).getMinutes()).padStart(2,'0')}`);
-                                   setModal({ type: 'edit_setup', session: activeSession, sys }); 
-                               }} className="bg-[#1A2235] hover:text-[#00D0FF] hover:border-[#00D0FF] text-gray-400 py-1.5 lg:py-1 rounded-lg border border-[#2D3748] transition-all flex justify-center items-center" title="Edit Details"><Edit2 size={14}/></button>
-
-                               <button onClick={() => { setExtendDur(0.5); setEditExtra(getExtraFromTotal(sys.type, activeSession.duration, Number(activeSession.total))); setModal({ type: 'extend', session: activeSession, sys }); }} className="bg-[#1A2235] hover:text-[#00D0FF] hover:border-[#00D0FF] text-gray-400 py-1.5 lg:py-1 rounded-lg border border-[#2D3748] transition-all flex justify-center items-center" title="Adjust Time"><Clock size={14}/></button>
-                            </div>
-
-                            <button onClick={() => { setIsBookingMode(true); setName(''); setDur(1); setExtra(0); setModal({ type: 'checkin', sys, hasActive: true }); }} className="w-full py-1.5 lg:py-1 rounded-lg text-[9px] font-bold uppercase tracking-widest text-yellow-500 bg-yellow-500/5 hover:bg-yellow-500/10 border border-yellow-500/10 transition-all flex items-center justify-center gap-1.5 mt-1"><Plus size={10}/> Future Booking</button>
-                          </div>
-                      </div>
-                    ) : (
-                      <button onClick={() => { const n = new Date(); setTime(`${String(n.getHours()).padStart(2,'0')}:${String(n.getMinutes()).padStart(2,'0')}`); setIsBookingMode(false); setName(''); setDur(1); setExtra(0); setModal({ type: 'checkin', sys, hasActive: false }); }} className="group w-full flex flex-col items-center justify-center gap-3 rounded-2xl border-2 border-dashed border-[#2D3748] hover:border-[#00D0FF]/50 hover:bg-[#00D0FF]/5 transition-all min-h-[150px] lg:flex-1 py-6">
-                        <div className="bg-[#1A2235] group-hover:bg-[#00D0FF] text-gray-500 group-hover:text-black p-3 rounded-full transition-all"><Plus size={18} /></div>
-                        <span className="text-gray-500 group-hover:text-[#00D0FF] font-bold text-xs tracking-wide">Check In / Reserve</span>
-                      </button>
-                    )}
-
-                    {/* 🟢 UPCOMING BOOKINGS */}
-                    {upcomingBookings.length > 0 && (
-                      <div className={`mt-3 pt-3 lg:mt-1.5 lg:pt-1.5 border-t border-[#1E293B] space-y-2 lg:space-y-1 shrink-0`}>
-                        {!activeSession && <p className="text-[9px] text-gray-500 font-bold uppercase tracking-widest text-center">Upcoming Bookings</p>}
-                        {upcomingBookings.map(booking => (
-                          <div key={booking.id} className="relative bg-[#1A2235] border border-[#2D3748] rounded-xl p-2.5 lg:p-1.5 flex flex-col lg:flex-row lg:items-center gap-2 min-w-0">
-                             <div className="absolute left-0 top-0 bottom-0 w-1 bg-yellow-500 rounded-l-xl"></div>
-                             <div className="flex justify-between items-center pl-2 min-w-0 lg:flex-1">
-                                <span className="text-white text-[11px] font-bold truncate pr-1 flex-1 min-w-0"><User size={10} className="inline text-yellow-500 mb-0.5 mr-1"/>{booking.customer}</span>
-                                <div className="flex items-center gap-1 text-yellow-500 text-[10px] font-black shrink-0">{paidOf(booking) > 0 && <span className="bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 px-1 rounded mr-1">Paid ₹{paidOf(booking)}</span>}{booking.entry_time} <span className="text-gray-500 font-normal">|</span> {booking.duration}h</div>
-                             </div>
-                             <div className="flex gap-2 pl-2 shrink-0">
-                                <button onClick={() => handleStartReservation(booking.id)} disabled={!!activeSession || isProcessing} className="flex-1 bg-yellow-500 text-black text-[10px] uppercase font-black py-1.5 lg:py-1 rounded-lg hover:bg-yellow-400 disabled:opacity-20 disabled:cursor-not-allowed transition-all">Start</button>
-                                <button onClick={() => handleCancelReservation(booking.id)} disabled={isProcessing} className="px-3 bg-[#0B0E14] text-gray-400 border border-[#2D3748] hover:text-red-500 hover:border-red-500 rounded-lg transition-all shrink-0" title="Cancel Booking"><X size={12}/></button>
-                             </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-            </div>
+          </div>
         </div>
 
-        {/* 🟢 SAFE MODAL OVERLAY */}
-        {modal && (
-          <div id="modal-backdrop" className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm overflow-y-auto p-4 sm:p-6 flex items-center justify-center">
-            <div className="bg-[#121824] border border-[#1E293B] rounded-2xl flex flex-col shadow-2xl relative w-full transition-all duration-200"
-                 style={{ maxWidth: modal.type === 'fnb' ? '1100px' : '480px' }}>
+        {/* PERIOD TILES */}
+        <div className="grid grid-cols-2 xl:grid-cols-4 gap-3">
+          {[
+            { k: 'profit', t: `Gross profit · ${R.label}`, v: `₹${inr(cur.gross)}`, c: cur.gross >= 0 ? 'text-emerald-400' : 'text-red-400', s: `Cash + UPI ₹${inr(cur.received)} − F&B bills ₹${inr(cur.fnbBills)} + F&B profit ₹${inr(cur.fnbProfit)}` },
+            { k: 'net', t: `Net profit · ${R.label}`, v: `₹${inr(cur.net)}`, c: cur.net >= 0 ? 'text-emerald-400' : 'text-red-400', s: `Gross − fixed, adhoc and other expenses ₹${inr(cur.opexAll)}. Excludes loans and drawings` },
+            { k: 'hours', t: `Gaming hours · ${R.label}`, v: `${inr(cur.hours)} hrs`, c: 'text-white', s: `Gaming sales ₹${inr(cur.gamingSales)} (F&B excluded)` },
+            { k: 'cash', t: 'Cash + bank now', v: `₹${inr(cashNow)}`, c: 'text-emerald-400', s: `9 Dec balance + movements since` },
+            { k: 'owner', t: 'Your money in (lifetime)', v: `₹${inr(exp.filter((e: any) => e.category === 'Owner Capital In').reduce((s: number, e: any) => s + num(e.amount), 0))}`, c: 'text-white', s: `Drawn by you ₹${inr(life.drawPaid)} · not profit` },
+            { k: 'loan', t: 'Loans still owed', v: loans.length === 0 ? 'Not entered' : `₹${inr(Math.max(0, owed))}`, c: 'text-orange-400', s: loans.length === 0 ? 'Add your loan: Add entry → New loan' : `${borrowed > 0 ? Math.round((repaid / borrowed) * 100) : 0}% repaid · borrowed ₹${inr(borrowed)} − repaid ₹${inr(repaid)}` },
+          ].map((x) => (
+            <div key={x.k} className={CARD}>
+              <p className={LABEL}>{x.t}</p>
+              <p data-k={x.k} className={`text-2xl font-black mt-1 ${x.c}`}>{x.v}</p>
+              <p className="text-[10px] text-gray-500 font-bold mt-1">{x.s}</p>
+            </div>
+          ))}
+        </div>
 
-              {/* MODAL HEADER */}
-              <div className="flex justify-between items-center p-4 sm:p-5 border-b border-[#1E293B] shrink-0 bg-[#0B0E14] w-full min-w-0 rounded-t-2xl">
-                  <h2 className="text-lg sm:text-xl font-black text-white truncate pr-2 flex-1">
-                    {modal.type === 'checkin' && `Setup ${modal.sys.id}`}
-                    {modal.type === 'checkout' && `Checkout ${modal.session.system}`}
-                    {modal.type === 'transfer' && `Transfer / Merge`}
-                    {modal.type === 'extend' && `Adjust Session Time`}
-                    {modal.type === 'edit_setup' && `Edit Details & Start Time`}
-                    {modal.type === 'close_day' && `End of Day Report`}
-                    {modal.type === 'fnb' && (modal.isWalkin ? `Direct F&B Sale` : `Edit F&B Tab`)}
-                    {modal.type === 'misc_income' && `Misc / Retail Income`}
-                    {modal.type === 'collect' && `Collect Payment`}
-                    {modal.type === 'members_hub' && `Memberships Hub`}
-                    {modal.type === 'khata_hub' && `Pending Dues (Khata)`}
-                  </h2>
-                  <button onClick={() => setModal(null)} className="p-2 bg-[#1A2235] rounded-full hover:bg-red-500/20 hover:text-red-500 transition-colors shrink-0" title="Close (Escape)"><X size={16}/></button>
-              </div>
-
-              {/* CONTENT AREA */}
-              <div className="flex-1 flex flex-col w-full min-h-0">
-                
-                {/* 🟢 MOBILE-SAFE F&B MODAL */}
-                {modal.type === 'fnb' ? (
-                   <div className="flex flex-col lg:flex-row w-full bg-[#05070A] rounded-b-2xl overflow-hidden">
-                      
-                      {/* LEFT PANEL: Menu */}
-                      <div className="flex-1 flex flex-col border-b lg:border-b-0 lg:border-r border-[#1E293B]">
-                         
-                         <div className="p-4 border-b border-[#1E293B] bg-[#121824] shrink-0 w-full overflow-hidden">
-                            {!modal.isWalkin && (
-                              <div className="flex justify-between items-center mb-3 sm:mb-4 min-w-0">
-                                 <span className="text-xs text-gray-400 truncate pr-2">Editing Tab for: <span className="text-white font-bold">{modal.session?.customer}</span></span>
-                                 <button onClick={() => setCart(cart.filter(c => c.price > 0))} className="bg-red-500/10 text-red-500 hover:bg-red-500 hover:text-white px-2 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-widest transition-all border border-red-500/20 flex items-center gap-1 shrink-0"><Trash2 size={12}/> Clear Ghosts</button>
-                              </div>
-                            )}
-                            <div className="flex overflow-x-auto hide-scrollbar snap-x gap-2 w-full pb-1">
-                               {categories.map(cat => (
-                                  <button key={cat} onClick={() => setFnbCategory(cat)} className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all shrink-0 snap-start ${fnbCategory === cat ? 'bg-[#00D0FF] text-black' : 'bg-[#1A2235] text-gray-400 hover:text-white border border-[#2D3748]'}`}>{cat}</button>
-                               ))}
-                            </div>
-                         </div>
-                         
-                         <div className="w-full p-4 lg:max-h-[60vh] lg:overflow-y-auto custom-scrollbar bg-[#0B0E14]">
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 w-full pb-4">
-                               {cafeMenu
-                                  .filter(item => item.category === fnbCategory)
-                                  .sort((a, b) => {
-                                     const aOrig = (modal?.originalCart || []).find((c: any) => c.id === a.id)?.qty || 0;
-                                     const bOrig = (modal?.originalCart || []).find((c: any) => c.id === b.id)?.qty || 0;
-                                     const aMax = (a.stock !== undefined && a.stock !== null) ? aOrig + (a.stock as number) : Infinity;
-                                     const bMax = (b.stock !== undefined && b.stock !== null) ? bOrig + (b.stock as number) : Infinity;
-                                     const aOut = aMax === 0 ? 1 : 0;
-                                     const bOut = bMax === 0 ? 1 : 0;
-                                     if (aOut !== bOut) return aOut - bOut;
-                                     return a.name.localeCompare(b.name);
-                                  })
-                                  .map(item => {
-                                   const inCart = cart.find(c => c.id === item.id);
-                                   const qty = inCart ? inCart.qty : 0;
-                                   const originalItem = (modal?.originalCart || []).find((c: any) => c.id === item.id);
-                                   const originalQty = originalItem ? originalItem.qty : 0;
-                                   const hasStockLimit = item.stock !== undefined && item.stock !== null;
-                                   const maxAllowedQty = hasStockLimit ? originalQty + (item.stock as number) : Infinity;
-                                   const isOutOfStock = hasStockLimit && maxAllowedQty === 0;
-                                   const isAtMaxCapacity = hasStockLimit && qty >= maxAllowedQty;
-
-                                   return (
-                                     <div key={item.id} className={`flex justify-between items-center p-3 rounded-xl border min-w-0 w-full ${isOutOfStock ? 'bg-[#0B0E14]/50 border-red-900/30 opacity-60' : 'bg-[#121824] border-[#2D3748]'}`}>
-                                        <div className="pr-2 flex-1 min-w-0">
-                                          <p className={`font-bold text-sm leading-tight mb-1 truncate ${isOutOfStock ? 'text-gray-600' : 'text-white'}`}>{item.name}</p>
-                                          <div className="flex items-center gap-2 shrink-0">
-                                            <p className="text-xs text-[#00D0FF] font-bold">₹{item.price}</p>
-                                            {hasStockLimit && <span className={`text-[8px] px-1.5 py-0.5 rounded ${isOutOfStock ? 'bg-red-500/10 text-red-500' : 'bg-gray-800 text-gray-400'}`}>{isOutOfStock ? 'Out' : `${item.stock} left`}</span>}
-                                          </div>
-                                        </div>
-                                        {isOutOfStock ? ( <div className="px-2 py-1 bg-red-500/10 text-red-500 border border-red-500/20 rounded-lg text-[9px] font-bold shrink-0">Empty</div> ) : qty > 0 ? (
-                                          <div className="flex items-center gap-1 bg-[#1A2235] px-1.5 py-1 rounded-lg shrink-0">
-                                             <button onClick={() => setCart(cart.map(c => c.id === item.id ? {...c, qty: c.qty - 1} : c).filter(c => c.qty > 0))} className="p-1 hover:text-white"><Minus size={14}/></button>
-                                             <span className="font-bold text-xs w-5 text-center">{qty}</span>
-                                             <button disabled={isAtMaxCapacity} onClick={() => setCart(cart.map(c => c.id === item.id ? {...c, qty: c.qty + 1} : c))} className="p-1 disabled:opacity-30 hover:text-white"><Plus size={14}/></button>
-                                          </div>
-                                        ) : ( <button onClick={() => setCart([...cart, { ...item, qty: 1 }])} className="px-3 py-1.5 bg-[#1A2235] rounded-lg text-xs font-bold hover:bg-[#00D0FF] hover:text-black shrink-0 transition-all">Add</button> )}
-                                     </div>
-                                   )
-                               })}
-                            </div>
-                         </div>
-                      </div>
-
-                      {/* RIGHT PANEL: Cart */}
-                      <div className="w-full lg:w-80 xl:w-96 flex flex-col shrink-0 bg-[#0B0E14]">
-                         <div className="w-full p-4 lg:max-h-[50vh] lg:overflow-y-auto custom-scrollbar flex-1">
-                            <h3 className="font-black text-gray-500 text-[10px] uppercase mb-3 shrink-0">{modal.isWalkin ? "New Cart" : "Current Tab"}</h3>
-                            {cart.length === 0 ? <p className="text-xs text-gray-600 italic text-center py-4 shrink-0">No items added yet.</p> : (
-                              <div className="space-y-2 pr-2">
-                                {cart.map(c => (
-                                  <div key={c.id} className="flex justify-between items-center text-sm text-gray-300 min-w-0 w-full shrink-0">
-                                     <span className={`truncate pr-2 flex-1 min-w-0 ${c.price === 0 ? 'text-red-400 line-through' : ''}`}>{c.qty}x {c.name}</span>
-                                     <div className="flex items-center gap-3 shrink-0">
-                                        <span className={`font-bold ${c.price === 0 ? 'text-red-400' : 'text-white'}`}>₹{(c.price || 0) * c.qty}</span>
-                                        <button onClick={() => setCart(cart.filter(item => item.id !== c.id))} className="text-red-500 hover:text-white transition-colors p-1" title="Remove from tab"><X size={14}/></button>
-                                     </div>
-                                  </div>
-                                ))}
-                              </div>
-                            )}
-                            
-                            {modal.isWalkin && cart.length > 0 && (
-                              <div className="mt-4 pt-4 border-t border-[#1E293B] shrink-0">
-                                 <label className="text-[10px] text-[#00D0FF] font-bold uppercase ml-1">Payment Method</label>
-                                 <select className="w-full mt-1.5 p-3 text-sm bg-[#1A2235] rounded-xl border border-[#2D3748] focus:border-[#00D0FF] outline-none" value={fnbPayMethod} onChange={e => setFnbPayMethod(e.target.value)}>
-                                     <option>Cash</option><option>UPI</option><option>Split Payment</option>
-                                 </select>
-                                 {fnbPayMethod === 'Split Payment' && <input type="number" className="w-full mt-3 p-3 bg-[#1A2235] rounded-xl outline-none font-bold text-sm border border-[#2D3748] focus:border-[#00D0FF]" placeholder="Cash Amount" value={fnbSplitCash || ''} onChange={e => setFnbSplitCash(Number(e.target.value))} />}
-                              </div>
-                            )}
-                         </div>
-                         
-                         <div className="p-4 border-t border-[#1E293B] shrink-0 bg-[#121824] rounded-br-2xl">
-                            <div className="flex justify-between text-gray-400 mb-4 text-base"><span>Total:</span><span className="font-black text-white text-xl">₹{cart.reduce((sum, item) => sum + ((item.price || 0) * item.qty), 0)}</span></div>
-                            <button onClick={handleAddFNB} disabled={isProcessing || (modal.isWalkin && cart.length === 0)} className="w-full bg-[#00D0FF] text-black py-3 sm:py-3.5 rounded-xl font-black text-sm disabled:opacity-50 hover:bg-white transition-all shadow-[0_0_15px_rgba(0,208,255,0.3)]">
-                              {isProcessing ? 'Processing...' : (modal.isWalkin ? 'Complete Sale' : 'Save Tab')}
-                            </button>
-                         </div>
-                      </div>
-                   </div>
-                ) : (
-                   // 🟢 ALL OTHER STANDARD MODALS
-                   <div className="p-4 sm:p-6 w-full lg:max-h-[80vh] overflow-y-auto custom-scrollbar bg-[#05070A] rounded-b-2xl">
-                      
-                      {modal.type === 'khata_hub' && (() => {
-                         const dueCustomers = Object.entries(balances).filter(([name, amount]) => amount > 0);
-                         
-                         return (
-                           <div className="space-y-4">
-                              {!khataReport ? (
-                                 <>
-                                    <p className="text-sm text-gray-400 mb-2">Select a customer to view their pending balance summary.</p>
-                                    <div className="space-y-2 pr-2 pb-4">
-                                       {dueCustomers.length === 0 ? (
-                                           <p className="text-gray-500 italic text-center text-sm py-4">No pending Khatas found.</p>
-                                       ) : (
-                                           dueCustomers.map(([cName, cAmt]) => (
-                                              <button key={cName} onClick={() => generateKhataReport(cName, cAmt)} className="w-full bg-[#0B0E14] border border-[#2D3748] hover:border-orange-500 p-4 rounded-xl flex justify-between items-center text-left transition-all">
-                                                 <span className="font-bold text-white text-base truncate pr-2">{cName}</span>
-                                                 <span className="text-orange-400 font-black text-sm shrink-0">₹{cAmt} Due</span>
-                                              </button>
-                                           ))
-                                       )}
-                                    </div>
-                                 </>
-                              ) : (
-                                 <>
-                                    <div className="bg-[#0B0E14] border border-[#2D3748] p-4 sm:p-5 rounded-2xl font-mono text-xs sm:text-sm text-gray-300 whitespace-pre-wrap break-words">
-                                       {khataReport.text}
-                                    </div>
-                                    
-                                    <div className="pt-3 mt-3 border-t border-[#1E293B]">
-                                       <label className="text-[10px] text-gray-500 font-bold uppercase ml-1">Settle Khata Balance</label>
-                                       <div className="flex items-center bg-[#0B0E14] mt-1.5 p-2 rounded-xl border border-[#2D3748] focus-within:border-emerald-500">
-                                          <div className="px-2 text-emerald-400 shrink-0"><IndianRupee size={16}/></div>
-                                          <input type="number" className="bg-transparent w-full font-bold text-base outline-none text-white" placeholder={`Full ₹${khataReport.amount} (or type a part payment)`} value={khataPayAmount} onChange={e => setKhataPayAmount(e.target.value)} />
-                                       </div>
-                                       <div className="flex gap-2 mt-1.5">
-                                          <select className="bg-[#0B0E14] p-3 text-sm rounded-xl border border-[#2D3748] focus:border-[#00D0FF] outline-none flex-1 font-bold" value={khataSettleMethod} onChange={e => setKhataSettleMethod(e.target.value)}>
-                                             <option>Cash</option><option>UPI</option>
-                                          </select>
-                                          <button onClick={handleSettleKhata} disabled={isProcessing} className="bg-emerald-500 text-white px-6 py-3 rounded-xl font-black text-sm hover:bg-emerald-400 transition-all shadow-[0_0_15px_rgba(16,185,129,0.3)] shrink-0">
-                                             Mark Paid
-                                          </button>
-                                       </div>
-                                    </div>
-
-                                    <div className="grid grid-cols-2 gap-3 pt-3">
-                                       <button onClick={() => setKhataReport(null)} className="w-full bg-[#1A2235] text-gray-400 border border-[#2D3748] py-3.5 rounded-xl font-bold hover:text-white transition-all text-sm">Back to List</button>
-                                       <button onClick={() => { navigator.clipboard.writeText(khataReport.text); alert("Khata Summary copied to clipboard!"); }} className="w-full bg-[#00D0FF] text-black py-3.5 rounded-xl font-black hover:bg-white transition-all flex items-center justify-center gap-2 text-sm shadow-[0_0_15px_rgba(0,208,255,0.3)]">
-                                         <Copy size={16}/> Copy Report
-                                       </button>
-                                    </div>
-                                 </>
-                              )}
-                           </div>
-                         );
-                      })()}
-
-                      {modal.type === 'members_hub' && (() => {
-                         const allMembers = cafeMenu.filter(i => String(i.category).startsWith('Membership - '));
-                         return (
-                           <div className="space-y-4">
-                              {!memberReport ? (
-                                 <>
-                                    <p className="text-sm text-gray-400 mb-2">Select a member to view their usage history and generate a WhatsApp summary.</p>
-                                    <div className="space-y-2 pb-4">
-                                       {allMembers.length === 0 ? (
-                                           <p className="text-gray-500 italic text-center text-sm py-4">No active memberships found in Inventory.</p>
-                                       ) : (
-                                           allMembers.map(m => {
-                                             const sysType = m.category.replace('Membership - ', '');
-                                             const cleanName = m.name.split('|')[0].trim();
-                                             const expMatch = m.name.match(/Exp:\s*(\d{4}-\d{2}-\d{2})/i);
-                                             let isExpired = false;
-                                             if (expMatch) {
-                                                const expDate = new Date(expMatch[1]);
-                                                const today = new Date(getTodayString());
-                                                if (expDate < today) isExpired = true;
-                                             }
-                                             return (
-                                               <button key={m.id} onClick={() => generateMemberReport(m.name, Number(m.stock || 0), sysType)} className={`w-full bg-[#0B0E14] border transition-all p-4 rounded-xl flex justify-between items-center text-left ${isExpired ? 'border-red-500/30 opacity-60' : 'hover:bg-[#1A2235] border-[#2D3748] hover:border-purple-500'}`}>
-                                                   <div className="flex flex-col min-w-0 pr-2">
-                                                      <span className="font-bold text-white text-base truncate">{cleanName}</span>
-                                                      <span className="text-[10px] text-gray-500 font-bold uppercase truncate">{sysType} {isExpired ? '- EXPIRED' : ''}</span>
-                                                   </div>
-                                                   <span className={`${isExpired ? 'text-red-400' : 'text-purple-400'} font-black text-sm shrink-0`}>{m.stock} Hrs Left</span>
-                                               </button>
-                                             );
-                                           })
-                                       )}
-                                    </div>
-                                 </>
-                              ) : (
-                                 <>
-                                    <div className="bg-[#0B0E14] border border-[#2D3748] p-4 sm:p-5 rounded-2xl font-mono text-xs sm:text-sm text-gray-300 whitespace-pre-wrap break-words">
-                                       {memberReport}
-                                    </div>
-                                    <div className="grid grid-cols-2 gap-3 pt-2">
-                                       <button onClick={() => setMemberReport('')} className="w-full bg-[#1A2235] text-gray-400 border border-[#2D3748] py-3.5 rounded-xl font-bold hover:text-white transition-all text-sm">Back to List</button>
-                                       <button onClick={() => { navigator.clipboard.writeText(memberReport); alert("Summary copied to clipboard!"); }} className="w-full bg-purple-500 text-white py-3.5 rounded-xl font-black hover:bg-purple-400 transition-all flex items-center justify-center gap-2 text-sm shadow-[0_0_15px_rgba(168,85,247,0.3)]">
-                                         <Copy size={16}/> Copy & WhatsApp
-                                       </button>
-                                    </div>
-                                 </>
-                              )}
-                           </div>
-                         );
-                      })()}
-                      
-                      {modal.type === 'checkout' && (() => {
-                         const sysType = SYSTEMS.find(x => x.id === modal.session.system)?.type;
-                         const targetCategory = `Membership - ${sysType}`;
-                         const validMembers = cafeMenu.filter(i => i.category === targetCategory);
-
-                         return (
-                           <div className="space-y-4 pb-4">
-                             <div className="bg-[#0B0E14] p-4 rounded-2xl border border-[#2D3748] space-y-2 text-sm">
-                               <div className="flex justify-between font-bold border-b border-[#1E293B] pb-2 text-[#00D0FF]">
-                                 <span className="truncate pr-2">{modal.session.customer}</span><span className="shrink-0">{modal.session.duration} Hrs Active</span>
-                               </div>
-                               {modal.holdTotal > 0 && <div className="flex justify-between text-orange-400 text-xs font-bold mt-2"><span>Includes transfers: {modal.holdNames}</span></div>}
-                               
-                               <div className="flex justify-between text-gray-400 mt-2">
-                                  <span>Combined Gaming:</span>
-                                  <span className={useMembership ? 'text-gray-500 line-through' : 'text-white'}>₹{modal.combinedGamingTotal}</span>
-                               </div>
-                               
-                               <div className="pt-2 border-t border-[#1E293B]">
-                                 <div className="flex justify-between text-gray-400 mb-1">
-                                   <span>Combined F&B:</span>
-                                   <span className="font-bold text-white">₹{modal.combinedFnbTotal}</span>
-                                 </div>
-                                 {modal.aggregatedFnb && modal.aggregatedFnb.length > 0 && (
-                                   <div className="bg-[#1A2235] p-2 rounded-xl mt-2 text-[10px] text-[#00D0FF] font-bold space-y-1">
-                                     {modal.aggregatedFnb.map((itemName: string, i: number) => (
-                                        <div key={i} className="flex justify-between"><span className="truncate">{itemName}</span></div>
-                                     ))}
-                                   </div>
-                                 )}
-                               </div>
-                             </div>
-
-                             <div className="p-3 bg-purple-500/10 border border-purple-500/30 rounded-xl transition-all">
-                                <label className="flex items-center gap-2 text-purple-400 font-bold text-sm cursor-pointer">
-                                   <input type="checkbox" className="accent-purple-500 w-4 h-4 shrink-0" checked={useMembership} onChange={e => {
-                                       setUseMembership(e.target.checked);
-                                       const prevDue = modal.prevDue;
-                                       if (e.target.checked) {
-                                          const newTot = Math.max(0, modal.combinedFnbTotal + prevDue - (modal.advTotal || 0));
-                                          setManualTotal(newTot);
-                                       } else {
-                                          const newTot = Math.max(0, modal.combinedGamingTotal + modal.combinedFnbTotal + prevDue - (modal.advTotal || 0));
-                                          setManualTotal(newTot);
-                                       }
-                                   }} />
-                                   <span className="truncate">Deduct from <span className="text-white bg-purple-500/20 px-1 rounded">{sysType}</span> Memb.</span>
-                                </label>
-                                
-                                {useMembership && (
-                                   <div className="mt-3 pt-3 border-t border-purple-500/20">
-                                      <select className="w-full bg-[#0B0E14] p-3 text-sm rounded-xl border border-purple-500/50 outline-none text-white focus:border-purple-400"
-                                              value={selectedMemberId} onChange={e => setSelectedMemberId(e.target.value)}>
-                                         <option value="" disabled>Select Valid Member...</option>
-                                         {validMembers.length === 0 && <option disabled>No valid {sysType} memberships found.</option>}
-                                         {validMembers.map(m => {
-                                            const expMatch = m.name.match(/Exp:\s*(\d{4}-\d{2}-\d{2})/i);
-                                            let isExpired = false;
-                                            if (expMatch) {
-                                               const expDate = new Date(expMatch[1]);
-                                               const today = new Date(getTodayString());
-                                               if (expDate < today) isExpired = true;
-                                            }
-                                            
-                                            return (
-                                               <option key={m.id} value={m.id} disabled={isExpired || Number(m.stock) <= 0}>
-                                                  {m.name.split('|')[0].trim()} ({m.stock} Hrs Left) {isExpired ? ' ❌ EXPIRED' : ''}
-                                               </option>
-                                            )
-                                         })}
-                                      </select>
-                                   </div>
-                                )}
-                             </div>
-
-                             <div className="pt-3 mt-3 border-t border-[#1E293B]">
-                                 {modal.prevDue > 0 && (
-                                   <div className="flex justify-between items-center mb-3 p-3 bg-orange-500/10 border border-orange-500/30 rounded-xl">
-                                       <span className="text-xs text-orange-400 font-bold uppercase tracking-widest">Previous Due / Khata</span>
-                                       <span className="text-orange-400 font-black text-lg">₹{modal.prevDue}</span>
-                                   </div>
-                                 )}
-                                 <div>
-                                    {(modal.advTotal || 0) > 0 && (() => {
-                                        const baseDue = (useMembership ? modal.combinedFnbTotal : (modal.combinedGamingTotal + modal.combinedFnbTotal)) + modal.prevDue;
-                                        const returnAmt = Math.max(0, modal.advTotal - baseDue);
-                                        return (
-                                          <div className="mb-3 p-3 bg-emerald-500/10 border border-emerald-500/30 rounded-xl space-y-1">
-                                            <div className="flex justify-between items-center"><span className="text-xs text-emerald-400 font-bold uppercase tracking-widest">Already Paid</span><span className="text-emerald-400 font-black text-lg">₹{modal.advTotal}</span></div>
-                                            {returnAmt > 0 && <p className="text-xs text-orange-400 font-bold">Customer paid ₹{returnAmt} extra. Return it before closing.</p>}
-                                          </div>
-                                        );
-                                    })()}
-                                    <label className="text-[10px] text-gray-500 font-bold uppercase ml-1">{(modal.advTotal || 0) > 0 ? 'Pending To Collect (After Advance)' : 'Final Grand Total (Includes Due)'}</label>
-                                    <div className="flex items-center bg-[#0B0E14] mt-1 p-2 rounded-xl border border-[#2D3748] focus-within:border-[#00D0FF]">
-                                        <div className="px-3 text-[#00D0FF] shrink-0"><IndianRupee size={18}/></div>
-                                        <input type="number" className="bg-transparent w-full font-black text-2xl outline-none text-white py-1" value={manualTotal} onChange={e => setManualTotal(e.target.value)} />
-                                    </div>
-                                 </div>
-
-                                 <label className="flex items-center gap-2 text-orange-400 font-bold text-sm cursor-pointer mt-4 p-3 bg-orange-500/10 border border-orange-500/30 rounded-xl transition-all">
-                                    <input type="checkbox" className="accent-orange-500 w-4 h-4 shrink-0" checked={useKhata} onChange={e => {
-                                        setUseKhata(e.target.checked);
-                                        if (e.target.checked) {
-                                            setCheckoutCash('');
-                                            setCheckoutUPI('');
-                                        }
-                                    }} />
-                                    <span className="truncate">Partial Payment / Pay Later (Khata)</span>
-                                 </label>
-
-                                 {useKhata ? (
-                                    <div className="grid grid-cols-2 gap-3 mt-4">
-                                       {(modal.prevDue || 0) === 0 && !isFullName(modal.session.customer) && (
-                                         <div className="col-span-2">
-                                           <label className="text-[10px] text-orange-400 font-bold uppercase ml-1">Name for Khata (first name is enough)</label>
-                                           <input type="text" className="w-full mt-1 p-3 text-sm bg-[#0B0E14] rounded-xl border border-orange-500/50 focus:border-orange-400 outline-none font-bold" placeholder="First name (add surname only if needed)" value={khataName} onChange={e => setKhataName(e.target.value)} />
-                                         </div>
-                                       )}
-                                       <div>
-                                         <label className="text-[10px] text-gray-500 font-bold uppercase ml-1">Cash Received</label>
-                                         <input type="number" className="w-full mt-1 p-3 text-sm bg-[#0B0E14] rounded-xl border border-[#2D3748] focus:border-emerald-500 outline-none font-bold" value={checkoutCash} onChange={e => setCheckoutCash(e.target.value)} placeholder="0" />
-                                       </div>
-                                       <div>
-                                         <label className="text-[10px] text-gray-500 font-bold uppercase ml-1">UPI Received</label>
-                                         <input type="number" className="w-full mt-1 p-3 text-sm bg-[#0B0E14] rounded-xl border border-[#2D3748] focus:border-[#00D0FF] outline-none font-bold" value={checkoutUPI} onChange={e => setCheckoutUPI(e.target.value)} placeholder="0" />
-                                       </div>
-                                       <div className="col-span-2">
-                                          {(() => {
-                                              const totalGiven = Number(checkoutCash) + Number(checkoutUPI);
-                                              const newDue = Number(manualTotal) - totalGiven;
-                                              if (newDue > 0) return <div className="mt-1 p-3 bg-orange-500/10 border border-orange-500/30 rounded-xl text-center"><p className="text-xs text-orange-400 font-bold">₹{newDue} will be added to Khata (Due)</p></div>;
-                                              if (newDue < 0) return <div className="mt-1 p-3 bg-emerald-500/10 border border-emerald-500/30 rounded-xl text-center"><p className="text-xs text-emerald-400 font-bold">₹{Math.abs(newDue)} Advance / Change to return</p></div>;
-                                              return <div className="mt-1 p-3 bg-gray-800/30 border border-gray-700 rounded-xl text-center"><p className="text-xs text-gray-500 font-bold">Bill Settled Fully</p></div>;
-                                          })()}
-                                       </div>
-                                    </div>
-                                 ) : (
-                                    <div className="mt-4">
-                                      <label className="text-[10px] text-gray-500 font-bold uppercase ml-1">Payment Method</label>
-                                      <div className="grid grid-cols-3 gap-2 mt-2">
-                                        {[['Cash', 'Cash'], ['UPI', 'UPI'], ['Split Payment', 'Split']].map(([val, label]) => (
-                                          <button key={val} type="button" onClick={() => setPayMethod(val)} className={`py-3.5 rounded-xl font-black text-sm border transition-all ${payMethod === val ? 'bg-[#00D0FF] text-black border-[#00D0FF]' : 'bg-[#0B0E14] text-gray-300 border-[#2D3748] hover:border-[#00D0FF]'}`}>{label}</button>
-                                        ))}
-                                      </div>
-                                      {payMethod === '' && Number(manualTotal) > 0 && !useKhata && <p className="text-[11px] text-orange-300 font-bold mt-2">Choose Cash, UPI or Split to close. Or tick Khata if the customer will pay later.</p>}
-                                      {payMethod === 'Split Payment' && (
-                                        <div className="p-3 mt-2 bg-[#1A2235] rounded-xl border border-[#00D0FF]/50 text-sm">
-                                          <input type="number" className="w-full p-2 bg-[#0B0E14] rounded-lg outline-none font-bold" placeholder="Cash Amount" value={splitCash || ''} onChange={e => setSplitCash(Number(e.target.value))} />
-                                          <p className="text-[10px] text-gray-400 mt-2">Remaining ₹{(Number(manualTotal) - splitCash)} will be marked UPI.</p>
-                                        </div>
-                                      )}
-                                    </div>
-                                 )}
-                             </div>
-                             
-                             <button onClick={handleCheckout} disabled={isProcessing || (useMembership && !selectedMemberId) || (!useKhata && Number(manualTotal) > 0 && !['Cash', 'UPI', 'Split Payment'].includes(payMethod))} className="w-full sticky bottom-0 z-10 ring-8 ring-[#05070A] bg-[#EF4444] text-white py-3.5 rounded-xl font-black text-sm disabled:opacity-50 hover:bg-red-600 transition-all shadow-[0_0_15px_rgba(239,68,68,0.3)] mt-2">
-                               {isProcessing ? 'Processing...' : (Number(manualTotal) === 0 && (modal.advTotal || 0) > 0 ? 'Close Session (Fully Paid)' : 'Confirm & Close')}
-                             </button>
-                           </div>
-                         );
-                      })()}
-
-                      {modal.type === 'checkin' && (
-                        <div className="space-y-4 pb-4">
-                          {modal.hasActive ? (
-                            <div className="bg-yellow-500/10 text-yellow-500 p-3 rounded-xl text-sm font-bold mb-4 text-center border border-yellow-500/20">System is currently Active. Creating a future reservation.</div>
-                          ) : (
-                            <div className="flex bg-[#0B0E14] rounded-xl p-1 border border-[#2D3748] mb-4">
-                               <button type="button" onClick={() => setIsBookingMode(false)} className={`flex-1 py-2 text-xs font-bold rounded-lg transition-all ${!isBookingMode ? 'bg-[#00D0FF]/20 text-[#00D0FF]' : 'text-gray-500 hover:text-white'}`}>Walk-In Now</button>
-                               <button type="button" onClick={() => setIsBookingMode(true)} className={`flex-1 py-2 text-xs font-bold rounded-lg transition-all ${isBookingMode ? 'bg-yellow-500/20 text-yellow-500' : 'text-gray-500 hover:text-white'}`}>Reserve for Later</button>
-                            </div>
-                          )}
-                          
-                          <input className="w-full bg-[#0B0E14] p-3 text-sm rounded-xl border border-[#2D3748] focus:border-[#00D0FF] outline-none" placeholder={(isBookingMode || modal.hasActive) ? "Gamer Name (Required)" : "Gamer Name"} value={name} onChange={e => setName(e.target.value)} autoFocus/>
-                          
-                          <div className="flex flex-col sm:grid sm:grid-cols-2 gap-3">
-                            <div>
-                              <label className="text-[10px] text-gray-500 font-bold uppercase ml-1">{(isBookingMode || modal.hasActive) ? 'Expected Arrival' : 'Start Time'}</label>
-                              <input className="w-full bg-[#0B0E14] mt-1 p-3 text-sm rounded-xl border border-[#2D3748] focus:border-[#00D0FF] outline-none [color-scheme:dark]" type="time" value={time} onChange={e => setTime(e.target.value)} />
-                            </div>
-                            <div>
-                              <label className="text-[10px] text-gray-500 font-bold uppercase ml-1">Duration</label>
-                              <div className="flex justify-between items-center bg-[#0B0E14] mt-1 p-2 rounded-xl border border-[#2D3748]">
-                                <button onClick={() => setDur(Math.max(0.5, dur - 0.5))} className="p-2 hover:text-[#00D0FF] bg-[#1A2235] rounded-lg"><Minus size={16}/></button>
-                                <span className="font-bold text-sm">{dur} Hrs</span>
-                                <button onClick={() => setDur(dur + 0.5)} className="p-2 hover:text-[#00D0FF] bg-[#1A2235] rounded-lg"><Plus size={16}/></button>
-                              </div>
-                            </div>
-                          </div>
-                          
-                          {modal.sys.type === 'PS5' && (
-                            <div>
-                              <label className="text-[10px] text-[#00D0FF] font-bold uppercase ml-1">Extra Controllers</label>
-                              <div className="flex justify-between items-center bg-[#0B0E14] mt-1 p-2 rounded-xl border border-[#2D3748]">
-                                <button onClick={() => setExtra(Math.max(0, extra - 1))} className="p-2 bg-[#1A2235] rounded-lg hover:text-white"><Minus size={16}/></button>
-                                <span className="font-bold text-sm">{extra} Extra</span>
-                                <button onClick={() => setExtra(Math.min(3, extra + 1))} className="p-2 bg-[#1A2235] rounded-lg hover:text-white"><Plus size={16}/></button>
-                              </div>
-                            </div>
-                          )}
-                          <div>
-                            <label className="text-[10px] text-emerald-400 font-bold uppercase ml-1">Paid Upfront (Optional)</label>
-                            <div className="flex gap-2 mt-1">
-                              <div className="flex items-center bg-[#0B0E14] rounded-xl border border-[#2D3748] focus-within:border-emerald-500 flex-1 min-w-0 px-3">
-                                <span className="text-emerald-400 shrink-0"><IndianRupee size={16}/></span>
-                                <input type="number" className="bg-transparent w-full font-bold text-base outline-none text-white py-3 pl-2" placeholder="0" value={advAmount} onChange={e => setAdvAmount(e.target.value)} />
-                              </div>
-                              <select className="bg-[#0B0E14] p-3 text-sm rounded-xl border border-[#2D3748] outline-none font-bold" value={advMethod} onChange={e => setAdvMethod(e.target.value)}>
-                                <option>Cash</option><option>UPI</option>
-                              </select>
-                              <button type="button" onClick={() => setAdvAmount(getPrice(modal.sys.type, dur, extra))} className="px-3 bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 rounded-xl text-xs font-black hover:bg-emerald-500 hover:text-black transition-all">Full</button>
-                            </div>
-                          </div>
-
-
-                          <div className="pt-4 border-t border-[#1E293B]">
-                            <div className="flex justify-between text-gray-400 mb-3 text-sm"><span>Est Cost:</span><span className="font-black text-white text-lg">₹{getPrice(modal.sys.type, dur, extra)}</span></div>
-                            <button onClick={handleCheckIn} disabled={isProcessing || ((isBookingMode || modal.hasActive) && !name)} className={`w-full sticky bottom-0 z-10 ring-8 ring-[#05070A] text-black py-3.5 rounded-xl font-black text-sm disabled:opacity-50 transition-all ${(isBookingMode || modal.hasActive) ? 'bg-yellow-500 hover:bg-yellow-400 shadow-[0_0_15px_rgba(234,179,8,0.2)]' : 'bg-[#00D0FF] hover:bg-white shadow-[0_0_15px_rgba(0,208,255,0.2)]'}`}>
-                              {isProcessing ? 'Processing...' : ((isBookingMode || modal.hasActive) ? 'Lock Reservation' : 'Start Session')}
-                            </button>
-                          </div>
-                        </div>
-                      )}
-
-                      {modal.type === 'collect' && (
-                        <div className="space-y-4 pb-4">
-                          <div className="bg-[#0B0E14] border border-[#2D3748] p-4 rounded-2xl text-sm space-y-2">
-                            <div className="flex justify-between"><span className="text-gray-400">Customer</span><span className="font-bold text-white truncate pl-2">{modal.session.customer}</span></div>
-                            <div className="flex justify-between"><span className="text-gray-400">Bill so far</span><span className="font-bold text-white">₹{modal.total}</span></div>
-                            <div className="flex justify-between"><span className="text-gray-400">Paid already</span><span className="font-bold text-emerald-400">₹{modal.paid}</span></div>
-                            <div className="flex justify-between items-center border-t border-[#1E293B] pt-2"><span className="text-gray-400">Pending</span><span className="font-black text-[#00D0FF] text-xl">₹{modal.pending}</span></div>
-                          </div>
-                          <div>
-                            <label className="text-[10px] text-gray-500 font-bold uppercase ml-1">Amount Received Now</label>
-                            <div className="flex items-center bg-[#0B0E14] mt-1 p-2 rounded-xl border border-[#2D3748] focus-within:border-emerald-500">
-                              <div className="px-3 text-emerald-400 shrink-0"><IndianRupee size={18}/></div>
-                              <input type="number" className="bg-transparent w-full font-black text-2xl outline-none text-white py-1" value={collectAmount} onChange={e => setCollectAmount(e.target.value)} />
-                            </div>
-                          </div>
-                          <div>
-                            <label className="text-[10px] text-gray-500 font-bold uppercase ml-1">Paid By</label>
-                            <select className="w-full mt-1 p-3 text-sm bg-[#0B0E14] rounded-xl border border-[#2D3748] outline-none" value={collectMethod} onChange={e => setCollectMethod(e.target.value)}>
-                              <option>Cash</option><option>UPI</option>
-                            </select>
-                          </div>
-                          <button onClick={handleCollectPayment} disabled={isProcessing} className="w-full sticky bottom-0 z-10 ring-8 ring-[#05070A] bg-emerald-500 text-black py-3.5 rounded-xl font-black text-sm disabled:opacity-50 hover:bg-emerald-400 transition-all">
-                            {isProcessing ? 'Saving...' : 'Record Payment'}
-                          </button>
-                        </div>
-                      )}
-
-                      {modal.type === 'misc_income' && (
-                         <div className="space-y-4 pb-4">
-                            <div className="bg-purple-900/20 text-purple-400 p-3 rounded-xl text-xs font-bold mb-2 border border-purple-500/20">
-                               Items logged here are excluded from F&B Profit margins.
-                            </div>
-                            <div>
-                               <label className="text-[10px] text-gray-500 font-bold uppercase ml-1">Item Description</label>
-                               <input type="text" className="w-full bg-[#0B0E14] mt-1 p-3 text-sm rounded-xl border border-[#2D3748] focus:border-[#00D0FF] outline-none" placeholder="e.g., Game CD" value={miscDesc} onChange={e => setMiscDesc(e.target.value)} />
-                            </div>
-                            <div>
-                               <label className="text-[10px] text-gray-500 font-bold uppercase ml-1">Sale Amount</label>
-                               <div className="flex items-center bg-[#0B0E14] mt-1 p-2 rounded-xl border border-[#2D3748] focus-within:border-[#00D0FF]">
-                                   <div className="px-3 text-[#00D0FF]"><IndianRupee size={18}/></div>
-                                   <input type="number" className="bg-transparent w-full font-black text-2xl outline-none text-white py-1" value={miscAmount} onChange={e => setMiscAmount(e.target.value)} />
-                               </div>
-                            </div>
-                            <div>
-                              <label className="text-[10px] text-gray-500 font-bold uppercase ml-1">Payment Method</label>
-                              <select className="w-full mt-1 p-3 text-sm bg-[#0B0E14] rounded-xl border border-[#2D3748] outline-none" value={miscPayMethod} onChange={e => setMiscPayMethod(e.target.value)}>
-                                  <option>Cash</option><option>UPI</option><option>Split Payment</option>
-                              </select>
-                            </div>
-                            {miscPayMethod === 'Split Payment' && (
-                              <div className="p-3 bg-[#1A2235] rounded-xl border border-[#00D0FF]/50 text-sm">
-                                <input type="number" className="w-full p-2 bg-[#0B0E14] rounded-lg outline-none font-bold" placeholder="Cash Amount" onChange={e => setMiscSplitCash(Number(e.target.value))} />
-                                <p className="text-[10px] text-gray-400 mt-2">Remaining ₹{(Number(miscAmount) - miscSplitCash)} will be marked UPI.</p>
-                              </div>
-                            )}
-                            <div className="pt-4 border-t border-[#1E293B]">
-                               <button onClick={handleAddMiscIncome} disabled={isProcessing || !miscAmount || !miscDesc} className="w-full sticky bottom-0 z-10 ring-8 ring-[#05070A] bg-purple-500 text-white py-3.5 rounded-xl font-black text-sm hover:bg-purple-400 transition-all shadow-[0_0_15px_rgba(168,85,247,0.3)]">
-                                 Log Income
-                               </button>
-                            </div>
-                         </div>
-                      )}
-
-                      {modal.type === 'close_day' && (() => {
-                          const cleanFnbProfit = Math.round(modal.fnbProfit);
-                          const finalTotal = modal.eodCash + modal.eodUPI - modal.fnbRev + cleanFnbProfit;
-                          
-                          let reportText = `Today's income - ${getFormattedDateForReport()}\n\n`;
-                          reportText += `a. Cash - ${formatINR(modal.eodCash)}\n`;
-                          reportText += `b. UPI -  ${formatINR(modal.eodUPI)}\n`;
-                          reportText += `c. F&B sale - ${formatINR(modal.fnbRev)}\n`;
-                          reportText += `d. F&B profit- ${formatINR(cleanFnbProfit)}\n`;
-                          const miscOnly = modal.miscRev - (modal.khataRev || 0);
-                          if (miscOnly > 0) reportText += `e. Retail/Misc - ${formatINR(miscOnly)}\n`;
-                          if ((modal.khataRev || 0) > 0) reportText += `${miscOnly > 0 ? 'f' : 'e'}. Old dues collected - ${formatINR(modal.khataRev)}\n`;
-                          
-                          reportText += `\n${modal.miscRev > 0 ? 'A+B-C+D(Misc)' : 'A+B-C+D'} = Total Net - ${formatINR(finalTotal)}\n\n`;
-                          reportText += `Breakup:\n`;
-                          reportText += `PS5- ${formatINR(modal.ps5Rev)}\n`;
-                          reportText += `PC- ${formatINR(modal.pcRev)}\n`;
-                          reportText += `SIM- ${formatINR(modal.simRev)}`;
-
+        {/* COMPLETE EXPENSE LOG: view, edit and delete any entry */}
+        <div className={CARD}>
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 mb-4">
+            <div>
+              <p className={LABEL}>Complete expense log</p>
+              <p className="text-[11px] text-gray-500 font-bold mt-1">Click Edit to change any field, then Save. Use the search or category filter to find an entry.</p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <input className={inputCls} placeholder="Search…" value={logSearch} onChange={(e: any) => { setLogSearch(e.target.value); setLogLimit(100); }} />
+              <select className={inputCls} value={logCat} onChange={(e: any) => { setLogCat(e.target.value); setLogLimit(100); }}>
+                <option value="All">All categories</option>
+                {Array.from(new Set([...EXPENSE_CATS.map((c) => c.name), ...exp.map((e: any) => String(e.category || '')).filter(Boolean)])).sort().map((c) => <option key={c} value={c}>{c}</option>)}
+              </select>
+            </div>
+          </div>
+          {(() => {
+            const q = logSearch.trim().toLowerCase();
+            const rows = exp
+              .filter((e: any) => dayOf(e, 'expense_date') && (logCat === 'All' || e.category === logCat) && (!q || `${e.category} ${e.description || ''} ${e.supplier || ''} ${e.amount}`.toLowerCase().includes(q)))
+              .slice()
+              .sort((a: any, b: any) => { const da = dayOf(a, 'expense_date'); const db2 = dayOf(b, 'expense_date'); return da === db2 ? Number(b.id) - Number(a.id) : (da < db2 ? 1 : -1); });
+            const total = rows.reduce((s2: number, e: any) => s2 + num(e.amount), 0);
+            const shown = rows.slice(0, logLimit);
+            const cellIn = 'w-full bg-[#0B0E14] p-2 rounded-lg border border-[#2D3748] text-xs font-bold text-white outline-none';
+            if (rows.length === 0) return <p className="text-sm text-gray-500 font-bold py-6 text-center">No expense entries match.</p>;
+            return (
+              <>
+                <p className="text-[11px] text-gray-500 font-bold mb-2">{rows.length} entr{rows.length === 1 ? 'y' : 'ies'} · total ₹{inr(total)}</p>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs font-bold whitespace-nowrap">
+                    <thead><tr className="text-gray-500 uppercase tracking-widest text-[10px] border-b border-[#1E293B]">
+                      <th className="py-2 pr-3">Date</th><th className="pr-3">Category</th><th className="pr-3">Description</th><th className="pr-3 text-right">Amount</th><th className="pr-3">Paid by</th><th className="pr-3">Status</th><th className="text-right">Action</th>
+                    </tr></thead>
+                    <tbody>
+                      {shown.map((e: any) => {
+                        if (logEdit === e.id) {
+                          const allCats = Array.from(new Set([...EXPENSE_CATS.map((c) => c.name), 'Owner Capital In', ...exp.map((x: any) => String(x.category || '')).filter(Boolean)])).sort();
                           return (
-                            <div className="space-y-4 pb-4">
-                               <div className="bg-[#0B0E14] border border-[#2D3748] p-4 sm:p-5 rounded-2xl font-mono text-xs sm:text-sm text-gray-300 whitespace-pre-wrap break-words">
-                                  {reportText}
-                               </div>
-                               {(modal.advHeld || 0) > 0 && (
-                                 <div className="bg-orange-500/10 border border-orange-500/30 text-orange-400 text-xs font-bold p-3 rounded-xl">
-                                   ₹{modal.advHeld} advance is being held on sessions that are still open. It will be counted on the day those sessions close.
-                                 </div>
-                               )}
-
-                               <div className="grid grid-cols-2 gap-3 sm:gap-4 pt-2">
-                                 <button onClick={() => setModal(null)} className="w-full bg-[#1A2235] text-gray-400 border border-[#2D3748] py-3.5 sm:py-4 rounded-xl font-bold hover:text-white transition-all text-xs sm:text-sm">Dismiss</button>
-                                 <button onClick={() => { navigator.clipboard.writeText(reportText); alert("Report copied to clipboard!"); }} className="w-full bg-white text-black py-3.5 sm:py-4 rounded-xl font-black hover:bg-gray-200 transition-all flex items-center justify-center gap-2 text-xs sm:text-sm">
-                                   <Copy size={16}/> Copy Report
-                                 </button>
-                               </div>
-                            </div>
+                            <tr key={e.id} className="border-t border-emerald-500/40 bg-emerald-500/5 align-top">
+                              <td className="py-2 pr-2"><input type="date" className={cellIn} value={logVals.expense_date} onChange={(x: any) => setLogVals({ ...logVals, expense_date: x.target.value })} /></td>
+                              <td className="pr-2"><select className={cellIn} value={logVals.category} onChange={(x: any) => setLogVals({ ...logVals, category: x.target.value })}>{allCats.map((c) => <option key={c} value={c}>{c}</option>)}</select></td>
+                              <td className="pr-2"><input className={cellIn} value={logVals.description} onChange={(x: any) => setLogVals({ ...logVals, description: x.target.value })} /><input className={`${cellIn} mt-1`} placeholder="Lender / supplier" value={logVals.supplier} onChange={(x: any) => setLogVals({ ...logVals, supplier: x.target.value })} /></td>
+                              <td className="pr-2"><input type="number" className={`${cellIn} text-right`} value={logVals.amount} onChange={(x: any) => setLogVals({ ...logVals, amount: x.target.value })} /></td>
+                              <td className="pr-2"><select className={cellIn} value={logVals.payment_method} onChange={(x: any) => setLogVals({ ...logVals, payment_method: x.target.value })}>{['Cash', 'UPI', 'Bank', 'Credit Card'].map((m) => <option key={m}>{m}</option>)}</select></td>
+                              <td className="pr-2"><select className={cellIn} value={logVals.status} onChange={(x: any) => setLogVals({ ...logVals, status: x.target.value })}><option>Paid</option><option>Pending</option></select></td>
+                              <td className="text-right"><div className="flex justify-end gap-2"><button onClick={() => saveLog(e)} className="bg-emerald-500 text-black px-3 py-2 rounded-lg text-[11px] font-black">Save</button><button onClick={() => setLogEdit(null)} className="bg-[#1A2235] text-gray-300 px-3 py-2 rounded-lg text-[11px] font-black">Cancel</button></div></td>
+                            </tr>
                           );
-                      })()}
+                        }
+                        return (
+                          <tr key={e.id} className="border-t border-[#1E293B]">
+                            <td className="py-2.5 pr-3 text-gray-400">{dayOf(e, 'expense_date')}</td>
+                            <td className="pr-3 text-white">{e.category}</td>
+                            <td className="pr-3 text-gray-300">{e.description || ''}{lenderOf(e) ? <span className="text-gray-500"> · {lenderOf(e)}</span> : null}</td>
+                            <td className="pr-3 text-right text-red-300">₹{inr(num(e.amount))}</td>
+                            <td className="pr-3 text-gray-400">{e.payment_method || ''}</td>
+                            <td className="pr-3"><span className={`px-2 py-0.5 rounded text-[10px] ${isCard(e) ? 'bg-orange-500/15 text-orange-300' : isPending(e) ? 'bg-orange-500/15 text-orange-300' : 'bg-emerald-500/15 text-emerald-300'}`}>{isCard(e) ? 'Card' : isPending(e) ? 'Pending' : 'Paid'}</span></td>
+                            <td className="text-right"><div className="flex justify-end gap-2">
+                              <button onClick={() => { setLogEdit(e.id); setLogVals({ expense_date: dayOf(e, 'expense_date'), category: e.category, description: e.description || '', amount: e.amount, payment_method: e.payment_method || 'Cash', status: e.status || 'Paid', supplier: e.supplier || '' }); }} className="text-[#00D0FF] hover:text-white px-2 py-1 rounded-lg border border-[#2D3748]">Edit</button>
+                              <button onClick={() => removeExpense(e.id)} className="text-gray-500 hover:text-red-400 px-2 py-1 rounded-lg border border-[#2D3748]"><Trash2 size={13} /></button>
+                            </div></td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+                {rows.length > logLimit && <button onClick={() => setLogLimit(logLimit + 100)} className="mt-3 text-xs font-black text-orange-400 hover:text-white">Show 100 more ({rows.length - logLimit} left)</button>}
+              </>
+            );
+          })()}
+        </div>
 
-                      {/* 🟢 MASTER EDIT DETAILS MODAL */}
-                      {modal.type === 'edit_setup' && (
-                        <div className="space-y-4 pb-4">
-                          <div className="bg-red-900/20 text-red-400 p-3 rounded-xl text-xs font-bold mb-2 border border-red-500/20">
-                             Use this only to correct setup mistakes. Recalculates the entire bill automatically.
-                          </div>
-                          <div>
-                            <label className="text-[10px] text-gray-500 font-bold uppercase ml-1">Player Name</label>
-                            <input className="w-full bg-[#0B0E14] mt-1 p-3 text-sm rounded-xl border border-[#2D3748] focus:border-[#00D0FF] outline-none" value={editName} onChange={e => setEditName(e.target.value)} />
-                          </div>
-                          
-                          <div className="flex flex-col sm:grid sm:grid-cols-2 gap-3">
-                            <div>
-                              <label className="text-[10px] text-gray-500 font-bold uppercase ml-1">Corrected Start Time</label>
-                              <input className="w-full bg-[#0B0E14] mt-1 p-3 text-sm rounded-xl border border-[#2D3748] focus:border-[#00D0FF] outline-none [color-scheme:dark]" type="time" value={editTime24} onChange={e => setEditTime24(e.target.value)} />
-                            </div>
-                            <div>
-                              <label className="text-[10px] text-gray-500 font-bold uppercase ml-1">Total Duration</label>
-                              <div className="flex justify-between items-center bg-[#0B0E14] mt-1 p-2 rounded-xl border border-[#2D3748]">
-                                <button onClick={() => setDur(Math.max(0.5, dur - 0.5))} className="p-2 hover:text-[#00D0FF] bg-[#1A2235] rounded-lg"><Minus size={16}/></button>
-                                <span className="font-bold text-sm">{dur} Hrs</span>
-                                <button onClick={() => setDur(dur + 0.5)} className="p-2 hover:text-[#00D0FF] bg-[#1A2235] rounded-lg"><Plus size={16}/></button>
-                              </div>
-                            </div>
-                          </div>
-                          
-                          {modal.sys.type === 'PS5' && (
-                            <div>
-                              <label className="text-[10px] text-[#00D0FF] font-bold uppercase ml-1">Extra Controllers</label>
-                              <div className="flex justify-between items-center bg-[#0B0E14] mt-1 p-2 rounded-xl border border-[#2D3748]">
-                                <button onClick={() => setExtra(Math.max(0, extra - 1))} className="p-2 hover:text-[#00D0FF] bg-[#1A2235] rounded-lg"><Minus size={16}/></button>
-                                <span className="font-bold text-sm">{extra} Extra</span>
-                                <button onClick={() => setExtra(Math.min(3, extra + 1))} className="p-2 hover:text-[#00D0FF] bg-[#1A2235] rounded-lg"><Plus size={16}/></button>
-                              </div>
-                            </div>
-                          )}
-                          <div className="pt-4 border-t border-[#1E293B]">
-                            <div className="flex justify-between text-gray-400 mb-3 text-sm">
-                              <span>Recalculated Cost:</span>
-                              <span className="font-black text-[#00D0FF] text-lg">₹{getPrice(modal.sys.type, dur, extra)}</span>
-                            </div>
-                            <button onClick={handleEditSetup} disabled={isProcessing || !editName} className="w-full sticky bottom-0 z-10 ring-8 ring-[#05070A] bg-[#00D0FF] text-black py-3.5 rounded-xl font-black text-sm disabled:opacity-50 hover:bg-white transition-all shadow-[0_0_15px_rgba(0,208,255,0.2)]">Save Corrections</button>
-                          </div>
-                        </div>
-                      )}
-
-                      {modal.type === 'extend' && (() => {
-                         const currentExtra = getExtraFromTotal(modal.sys.type, modal.session.duration, Number(modal.session.total));
-                         const isHybrid = Number(modal.session.total) !== getPrice(modal.sys.type, modal.session.duration, currentExtra);
-                         
-                         let addedCostPreview = 0;
-                         if (extendDur < 0) {
-                             const normalOld = getPrice(modal.sys.type, modal.session.duration, editExtra);
-                             const normalNew = getPrice(modal.sys.type, modal.session.duration + extendDur, editExtra);
-                             addedCostPreview = normalNew - normalOld;
-                         } else if (isHybrid || (modal.sys.type === 'PS5' && editExtra !== currentExtra)) {
-                             addedCostPreview = getPrice(modal.sys.type, extendDur, editExtra);
-                         } else {
-                             addedCostPreview = getPrice(modal.sys.type, modal.session.duration + extendDur, editExtra) - Number(modal.session.total);
-                         }
-                             
-                         const projectedTotal = Number(modal.session.total) + addedCostPreview;
-                         const minAllowedExtend = -(modal.session.duration - 0.5);
-
-                         return (
-                            <div className="space-y-4 pb-4">
-                              <div className="bg-[#0B0E14] p-4 rounded-xl border border-[#2D3748] space-y-2 text-sm text-center">
-                                <p className="text-gray-400">Current Duration: <span className="text-white font-bold">{modal.session.duration} Hrs</span></p>
-                                <p className="text-gray-400">Current Game Cost: <span className="text-white font-bold">₹{Number(modal.session.total)}</span></p>
-                              </div>
-                              <div>
-                                <label className="text-[10px] text-[#00D0FF] font-bold uppercase ml-1">Add / Reduce Time</label>
-                                <div className="flex justify-between items-center bg-[#0B0E14] mt-1 p-2 rounded-xl border border-[#2D3748]">
-                                  <button onClick={() => setExtendDur(Math.max(minAllowedExtend, extendDur - 0.5))} className="p-2 hover:text-[#00D0FF] bg-[#1A2235] rounded-lg"><Minus size={18}/></button>
-                                  <span className="font-bold text-sm">{extendDur > 0 ? '+' : ''}{extendDur} Hrs</span>
-                                  <button onClick={() => setExtendDur(extendDur + 0.5)} className="p-2 hover:text-[#00D0FF] bg-[#1A2235] rounded-lg"><Plus size={18}/></button>
-                                </div>
-                              </div>
-                              
-                              {modal.sys.type === 'PS5' && (
-                                <div>
-                                  <label className="text-[10px] text-[#00D0FF] font-bold uppercase ml-1">Controllers During This Time</label>
-                                  <div className="flex justify-between items-center bg-[#0B0E14] mt-1 p-2 rounded-xl border border-[#2D3748]">
-                                    <button onClick={() => setEditExtra(Math.max(0, editExtra - 1))} className="p-2 hover:text-[#00D0FF] bg-[#1A2235] rounded-lg"><Minus size={18}/></button>
-                                    <span className="font-bold text-sm">{editExtra} Extra</span>
-                                    <button onClick={() => setEditExtra(Math.min(3, editExtra + 1))} className="p-2 hover:text-[#00D0FF] bg-[#1A2235] rounded-lg"><Plus size={18}/></button>
-                                  </div>
-                                </div>
-                              )}
-
-                              <div className="pt-4 border-t border-[#1E293B]">
-                                <div className="flex justify-between text-gray-400 mb-1 text-sm">
-                                  <span>{addedCostPreview >= 0 ? 'Cost for Extension:' : 'Deduction / Refund:'}</span>
-                                  <span className={`font-bold text-md ${addedCostPreview >= 0 ? 'text-white' : 'text-orange-400'}`}>
-                                    {addedCostPreview >= 0 ? '+' : '-'} ₹{Math.abs(addedCostPreview)}
-                                  </span>
-                                </div>
-                                <div className="flex justify-between text-gray-400 mb-3 text-sm">
-                                  <span>New Total Cost:</span>
-                                  <span className="font-black text-[#00D0FF] text-lg">
-                                    ₹{projectedTotal}
-                                  </span>
-                                </div>
-                                <button onClick={handleExtend} disabled={isProcessing || extendDur === 0} className="w-full sticky bottom-0 z-10 ring-8 ring-[#05070A] bg-[#00D0FF] text-black py-3.5 rounded-xl font-black text-sm disabled:opacity-50 hover:bg-white transition-all shadow-[0_0_15px_rgba(0,208,255,0.2)]">
-                                  {extendDur >= 0 ? 'Confirm Extension' : 'Confirm Reduction'}
-                                </button>
-                              </div>
-                            </div>
-                         );
-                      })()}
-
-                      {modal.type === 'transfer' && (
-                        <div className="space-y-4 pb-4">
-                          <div className="bg-[#0B0E14] p-4 rounded-xl border border-[#2D3748] text-xs text-gray-400">
-                            Shift <span className="text-white font-bold">{modal.session.customer}</span>&apos;s bill to a new screen, or merge it.
-                          </div>
-                          <div>
-                            <label className="text-[10px] text-gray-500 font-bold uppercase ml-1">Target Screen</label>
-                            <select className="w-full bg-[#0B0E14] mt-1 p-3 text-sm rounded-xl border border-[#2D3748] focus:border-[#00D0FF] outline-none" value={transferTargetSysId} onChange={e => setTransferTargetSysId(e.target.value)}>
-                               <option value="" disabled>Select Target System</option>
-                               {SYSTEMS.filter(s => s.id !== modal.session.system).map(sys => {
-                                  const isActive = activeOrReserved.find(a => a.system === sys.id && a.status === 'Active');
-                                  return <option key={sys.id} value={sys.id}>{sys.id} - {isActive ? `MERGE with ${isActive.customer}` : 'AVAILABLE'}</option>
-                               })}
-                            </select>
-                          </div>
-                          {transferTargetSysId && !activeOrReserved.find(a => a.system === transferTargetSysId && a.status === 'Active') && SYSTEMS.find(x => x.id === transferTargetSysId) && (
-                            <div className="pt-4 border-t border-[#1E293B]">
-                              <p className="text-[10px] text-[#00D0FF] font-bold uppercase mb-2">Setting Up New Screen</p>
-                              <div className="flex flex-col sm:grid sm:grid-cols-2 gap-3">
-                                <div>
-                                  <label className="text-[10px] text-gray-500 font-bold uppercase ml-1">New Duration</label>
-                                  <div className="flex justify-between items-center bg-[#0B0E14] mt-1 p-2 rounded-xl border border-[#2D3748]">
-                                    <button onClick={() => setMigrateDur(Math.max(0.5, migrateDur - 0.5))} className="p-2 hover:text-[#00D0FF] bg-[#1A2235] rounded-lg"><Minus size={16}/></button>
-                                    <span className="font-bold text-sm">{migrateDur} Hrs</span>
-                                    <button onClick={() => setMigrateDur(migrateDur + 0.5)} className="p-2 hover:text-[#00D0FF] bg-[#1A2235] rounded-lg"><Plus size={16}/></button>
-                                  </div>
-                                </div>
-                                
-                                {SYSTEMS.find(x => x.id === transferTargetSysId)?.type === 'PS5' && (
-                                  <div>
-                                    <label className="text-[10px] text-[#00D0FF] font-bold uppercase ml-1">Extra Controllers</label>
-                                    <div className="flex justify-between items-center bg-[#0B0E14] mt-1 p-2 rounded-xl border border-[#2D3748]">
-                                      <button onClick={() => setMigrateExtra(Math.max(0, migrateExtra - 1))} className="p-2 bg-[#1A2235] rounded-lg hover:text-white"><Minus size={16}/></button>
-                                      <span className="font-bold text-sm">{migrateExtra} Extra</span>
-                                      <button onClick={() => setMigrateExtra(Math.min(3, migrateExtra + 1))} className="p-2 bg-[#1A2235] rounded-lg hover:text-white"><Plus size={16}/></button>
-                                    </div>
-                                  </div>
-                                )}
-                              </div>
-                            </div>
-                          )}
-                          <button onClick={handleTransferConfirm} disabled={!transferTargetSysId || isProcessing} className="w-full sticky bottom-0 z-10 ring-8 ring-[#05070A] bg-[#00D0FF] text-black py-3.5 rounded-xl font-black text-sm hover:bg-white transition-all shadow-[0_0_15px_rgba(0,208,255,0.2)] mt-2">Confirm Transfer</button>
-                        </div>
-                      )}
-                   </div>
-                )}
-              </div>
+        {showAdd && (
+          <div className={CARD}>
+            <div className="flex justify-between items-center mb-3"><p className={LABEL}>Add entry</p><button onClick={() => setShowAdd(false)} className="text-gray-500 hover:text-white"><X size={16} /></button></div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <select className={inputCls} value={form.type} onChange={(e: any) => setForm({ ...form, type: e.target.value })}>
+                {['Expense', 'Loan repayment', 'Card bill payment', 'Drawings', 'Owner money in', 'Deposit to bank', 'Investment', 'New loan', 'Income'].map((t) => <option key={t}>{t}</option>)}
+              </select>
+              {form.type === 'Expense' && <select className={inputCls} value={form.category} onChange={(e: any) => setForm({ ...form, category: e.target.value })}>{EXPENSE_CATS.map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}</select>}
+              {form.type === 'Investment' && <select className={inputCls} value={form.invCategory} onChange={(e: any) => setForm({ ...form, invCategory: e.target.value })}>{['PS5', 'PC', 'Sim rig', 'Games (resale)', 'Other'].map((t) => <option key={t}>{t}</option>)}</select>}
+              {(form.type === 'Investment' || form.type === 'New loan') && <input className={inputCls} placeholder={form.type === 'New loan' ? 'Lender' : 'What did you buy?'} value={form.item} onChange={(e: any) => setForm({ ...form, item: e.target.value })} />}
+              <input type="date" className={`${inputCls} [color-scheme:dark]`} value={form.date} onChange={(e: any) => setForm({ ...form, date: e.target.value })} />
+              <input type="number" placeholder="Amount ₹" className={inputCls} value={form.amount} onChange={(e: any) => setForm({ ...form, amount: e.target.value })} />
+              {form.type !== 'Investment' && form.type !== 'New loan' && <select className={inputCls} value={form.method} onChange={(e: any) => setForm({ ...form, method: e.target.value })}>{(form.type === 'Expense' || form.type === 'Income' ? ['Cash', 'UPI', 'Bank', 'Credit Card'] : ['Cash', 'UPI', 'Bank']).map((m) => <option key={m}>{m}</option>)}</select>}
+              {form.type === 'Expense' && <select className={inputCls} value={form.status} onChange={(e: any) => setForm({ ...form, status: e.target.value })}><option>Paid</option><option>Pending</option></select>}
+              {(isStockType || form.type === 'Loan repayment') && <input className={inputCls} placeholder={form.type === 'Loan repayment' ? 'Who you paid (lender name)' : 'Supplier (optional)'} value={form.supplier} onChange={(e: any) => setForm({ ...form, supplier: e.target.value })} />}
+              <input className={`${inputCls} md:col-span-3`} placeholder="Description (optional)" value={form.description} onChange={(e: any) => setForm({ ...form, description: e.target.value })} />
+            </div>
+            <div className="flex items-center gap-3 mt-3">
+              <button onClick={save} disabled={busy} className="bg-emerald-500 text-black px-5 py-3 rounded-xl text-sm font-black disabled:opacity-50">{busy ? 'Saving...' : 'Save'}</button>
+              {msg && <span className={`text-xs font-bold ${msg.ok ? 'text-emerald-400' : 'text-red-300'}`}>{msg.text}</span>}
             </div>
           </div>
         )}
+
+        {/* LENDERS: what you borrowed, paid and still owe, per person */}
+        <div className={CARD}>
+          <p className={LABEL}>Lenders · who you borrowed from</p>
+          <p className="text-[11px] text-gray-500 font-bold mt-1 mb-3">Paid = loan repayments linked to this name. To link or change one, use Edit in the expense log and fill Lender.</p>
+          {(() => {
+            const names = Array.from(new Set([...loans.map((l: any) => String(l.lender || '').trim()), ...exp.filter((e: any) => kindOf(e.category) === 'loan').map((e: any) => lenderOf(e))].filter(Boolean))).sort();
+            const repays = exp.filter((e: any) => kindOf(e.category) === 'loan' && !isCard(e) && !isPending(e));
+            const rows = names.map((n) => {
+              const borrowed = loans.filter((l: any) => String(l.lender || '').trim() === n).reduce((x: number, l: any) => x + num(l.principal), 0);
+              const mine = repays.filter((e: any) => lenderOf(e) === n);
+              const paid = mine.reduce((x: number, e: any) => x + num(e.amount), 0);
+              return { n, borrowed, paid, owe: borrowed - paid, count: mine.length };
+            });
+            const unassigned = repays.filter((e: any) => !lenderOf(e)).reduce((x: number, e: any) => x + num(e.amount), 0);
+            const totalOwe = rows.reduce((x, r) => x + r.owe, 0);
+            if (rows.length === 0) return <p className="text-sm text-orange-300 font-bold">No lenders yet. Add a loan with Add entry → New loan.</p>;
+            return (
+              <>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-sm font-bold whitespace-nowrap">
+                    <thead><tr className="text-gray-500 uppercase tracking-widest text-[10px] border-b border-[#1E293B]"><th className="py-2">Lender</th><th className="text-right">Borrowed</th><th className="text-right">Paid to them</th><th className="text-right">Still owe</th><th className="text-right">Payments</th></tr></thead>
+                    <tbody>{rows.map((r) => (
+                      <tr key={r.n} className="border-t border-[#1E293B]"><td className="py-2.5 text-white">{r.n}</td><td className="text-right">₹{inr(r.borrowed)}</td><td className="text-right text-emerald-400">₹{inr(r.paid)}</td><td className={`text-right ${r.owe > 0 ? 'text-orange-400' : 'text-emerald-400'}`}>₹{inr(r.owe)}</td><td className="text-right text-gray-400">{r.count}</td></tr>
+                    ))}</tbody>
+                    <tfoot><tr className="border-t-2 border-[#1E293B]"><td className="py-2.5 font-black">Total</td><td className="text-right font-black">₹{inr(rows.reduce((x, r) => x + r.borrowed, 0))}</td><td className="text-right font-black text-emerald-400">₹{inr(rows.reduce((x, r) => x + r.paid, 0))}</td><td className="text-right font-black text-orange-400">₹{inr(totalOwe)}</td><td></td></tr></tfoot>
+                  </table>
+                </div>
+                {unassigned > 0 && <p className="text-xs text-orange-300 font-bold mt-3">₹{inr(unassigned)} of repayments have no lender name yet. Open the expense log, press Edit, and fill Lender so it counts against the right person.</p>}
+              </>
+            );
+          })()}
+        </div>
+
+        {/* MANAGE ENTRIES: edit or delete anything */}
+        <div className={CARD}>
+          <div className="flex flex-wrap justify-between items-center gap-2 mb-3">
+            <p className={LABEL}>Manage entries (edit or delete)</p>
+            <div className="flex flex-wrap gap-1.5">
+              {['Investments', 'Loans', 'Owner money'].map((t) => (
+                <button key={t} onClick={() => { setManageTab(t); setEditKey(null); }} className={`px-3 py-1.5 rounded-lg text-[11px] font-black border ${manageTab === t ? 'bg-emerald-500 text-black border-emerald-500' : 'bg-[#0B0E14] text-gray-400 border-[#2D3748]'}`}>{t}</button>
+              ))}
+            </div>
+          </div>
+          {(() => {
+            const table = manageTab === 'Investments' ? 'investments' : manageTab === 'Loans' ? 'loans' : 'expenses';
+            const list = manageTab === 'Investments' ? invs : manageTab === 'Loans' ? loans
+              : manageTab === 'Owner money' ? exp.filter((e: any) => e.category === 'Owner Capital In')
+              : exp.slice().sort((a: any, b: any) => (String(b.expense_date) < String(a.expense_date) ? -1 : 1)).slice(0, 150);
+            const fields = MANAGE_FIELDS[table];
+            const total = list.reduce((s: number, r: any) => s + num(table === 'loans' ? r.principal : table === 'investments' ? r.cost : r.amount), 0);
+            const remove = async (r: any) => {
+              if (!window.confirm('Delete this entry? This cannot be undone.')) return;
+              const res: any = await supabase.from(table).delete().eq('id', r.id);
+              if (res && res.error) { alert('Not deleted: ' + res.error.message); return; }
+              load();
+            };
+            const saveEdit = async (r: any) => {
+              const upd: any = {};
+              fields.forEach((f) => { upd[f.key] = f.type === 'number' ? num(editVals[f.key]) : (editVals[f.key] ?? r[f.key]); });
+              const res: any = await supabase.from(table).update(upd).eq('id', r.id);
+              if (res && res.error) { alert('Not saved: ' + res.error.message); return; }
+              setEditKey(null); load();
+            };
+            if (list.length === 0) return <p className="text-sm text-gray-500 font-bold">Nothing here yet.</p>;
+            return (
+              <>
+                <p className="text-[11px] text-gray-500 font-bold mb-2">{list.length} entr{list.length === 1 ? 'y' : 'ies'} · total ₹{inr(total)}</p>
+                <div className="space-y-2 max-h-[480px] overflow-y-auto pr-1">
+                  {list.map((r: any) => {
+                    const key = `${table}:${r.id}`;
+                    if (editKey === key) return (
+                      <div key={key} className="bg-[#0B0E14] border border-emerald-500/40 rounded-xl p-3 grid grid-cols-2 md:grid-cols-3 gap-2">
+                        {fields.map((f) => (
+                          <label key={f.key} className="text-[10px] text-gray-500 font-black uppercase">{f.label}
+                            <input type={f.type} className="w-full mt-1 bg-[#121824] p-2 rounded-lg border border-[#2D3748] text-sm text-white font-bold normal-case outline-none" value={editVals[f.key] ?? (f.type === 'date' ? String(r[f.key] || '').slice(0, 10) : r[f.key] ?? '')} onChange={(e: any) => setEditVals({ ...editVals, [f.key]: e.target.value })} />
+                          </label>
+                        ))}
+                        <div className="col-span-2 md:col-span-3 flex gap-2 mt-1">
+                          <button onClick={() => saveEdit(r)} className="bg-emerald-500 text-black px-4 py-2 rounded-lg text-xs font-black">Save changes</button>
+                          <button onClick={() => setEditKey(null)} className="bg-[#1A2235] text-gray-300 px-4 py-2 rounded-lg text-xs font-black">Cancel</button>
+                        </div>
+                      </div>
+                    );
+                    const label = table === 'investments' ? `${r.item} · ${r.category || ''} · ${String(r.purchase_date || '').slice(0, 10)}`
+                      : table === 'loans' ? `${r.lender} · ${String(r.start_date || '').slice(0, 10)}${r.purpose ? ' · ' + r.purpose : ''}`
+                      : `${String(r.expense_date || '').slice(0, 10)} · ${r.category}${r.description ? ' · ' + r.description : ''} · ${r.payment_method || ''} · ${r.status || ''}`;
+                    const amount = table === 'loans' ? r.principal : table === 'investments' ? r.cost : r.amount;
+                    return (
+                      <div key={key} className="flex flex-wrap justify-between items-center gap-2 bg-[#0B0E14] border border-[#1E293B] rounded-xl px-3 py-2 text-xs font-bold">
+                        <span className="truncate">{label}</span>
+                        <div className="flex items-center gap-3">
+                          <span className="text-white">₹{inr(num(amount))}</span>
+                          <button onClick={() => { const v: any = {}; fields.forEach((f) => { v[f.key] = f.type === 'date' ? String(r[f.key] || '').slice(0, 10) : r[f.key]; }); setEditVals(v); setEditKey(key); }} className="text-[#00D0FF] hover:text-white">Edit</button>
+                          <button onClick={() => remove(r)} className="text-gray-500 hover:text-red-400"><Trash2 size={14} /></button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            );
+          })()}
+        </div>
+
+        {/* OWED TO YOU (KHATA) + BAD DEBT */}
+        <div className={CARD}>
+          <div className="flex flex-wrap justify-between items-center gap-2 mb-3">
+            <p className={LABEL}>Owed to you (Khata)</p>
+            <p className="text-[11px] font-black text-gray-400">Bad debt written off: <span data-k="bad-total" className="text-red-300">₹{inr(bads.reduce((x: number, b: any) => x + num(b.amount), 0))}</span></p>
+          </div>
+          {balances.filter((b: any) => num(b.due_amount) > 0).length === 0 ? (
+            <p className="text-sm text-gray-500 font-bold">Nobody owes you money right now.</p>
+          ) : (
+            <div className="space-y-2">
+              {balances.filter((b: any) => num(b.due_amount) > 0).sort((a: any, b: any) => num(b.due_amount) - num(a.due_amount)).map((b: any) => (
+                <div key={b.customer_name} className="flex flex-wrap justify-between items-center gap-2 bg-[#0B0E14] border border-[#1E293B] rounded-xl px-3 py-2 text-xs font-bold">
+                  <span className="text-white">{b.customer_name}</span>
+                  <div className="flex items-center gap-3">
+                    <span className="text-orange-400">₹{inr(num(b.due_amount))}</span>
+                    <button onClick={() => closeBad(b.customer_name, num(b.due_amount))} className="text-[10px] font-black text-red-300 border border-red-500/40 px-2.5 py-1 rounded-lg hover:bg-red-500/15">Close as bad debt</button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+          {bads.length > 0 && (
+            <div className="mt-4">
+              <button onClick={() => setBadOpen(!badOpen)} className="text-[11px] font-black text-gray-400 hover:text-white">{badOpen ? 'Hide' : 'Show'} closed bad debts ({bads.length})</button>
+              {badOpen && (
+                <div className="space-y-1.5 mt-2">
+                  {bads.slice().reverse().map((b: any) => (
+                    <div key={b.id} className="flex justify-between text-xs font-bold text-gray-400 px-3 py-1.5 border-t border-[#1E293B]"><span>{b.customer_name} · {String(b.closed_date || '').slice(0, 10)}</span><span className="text-red-300">₹{inr(num(b.amount))}</span></div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* CARD + SUPPLIERS */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          <div className={CARD}>
+            <p className={LABEL}>Credit card bill</p>
+            <p data-k="card-due" className="text-3xl font-black mt-1 text-orange-400">{nextStatement ? `₹${inr(nextStatement.total)}` : '₹0'}</p>
+            <p className="text-[11px] text-gray-500 font-bold">{nextStatement ? `Due ${fmtDay(nextStatement.due)}` : 'Nothing due'} · unpaid on card in total ₹{inr(cardUnpaidTotal)}</p>
+            <div className="mt-3 space-y-1.5">
+              {statements.map((s) => (
+                <div key={s.due} className="flex justify-between items-center gap-2 text-xs font-bold bg-[#0B0E14] border border-[#1E293B] rounded-xl px-3 py-2">
+                  <span>Due {fmtDay(s.due)} · ₹{inr(s.total)} · {s.items.length} item{s.items.length > 1 ? 's' : ''}</span>
+                  <button onClick={() => payStatement(s)} className="text-[10px] font-black bg-emerald-500 text-black px-2.5 py-1 rounded-lg">Record payment</button>
+                </div>
+              ))}
+            </div>
+          </div>
+          <div className={CARD}>
+            <p className={LABEL}>F&amp;B stock · {R.label}</p>
+            <div className="grid grid-cols-3 gap-3 mt-3">
+              <div><p className="text-[10px] text-gray-500 font-black uppercase">Bought</p><p data-k="fnb-bought" className="text-2xl font-black text-white">₹{inr(cur.stockAll)}</p></div>
+              <div><p className="text-[10px] text-gray-500 font-black uppercase">Sold (cost)</p><p className="text-2xl font-black text-white">₹{inr(cur.cogs)}</p></div>
+              <div><p className="text-[10px] text-gray-500 font-black uppercase">Added to shelf</p><p className={`text-2xl font-black ${cur.stockAll - cur.cogs >= 0 ? 'text-orange-400' : 'text-emerald-400'}`}>₹{inr(cur.stockAll - cur.cogs)}</p></div>
+            </div>
+            <p className="text-[11px] text-gray-500 font-bold mt-3">Negative on the shelf means you sold more stock than you bought in this period (opening stock running down).</p>
+          </div>
+        </div>
+
+        {/* MONTH BY MONTH */}
+        <div className={CARD}>
+          <div className="flex flex-wrap justify-between items-center gap-2 mb-2">
+            <p className={LABEL}>Month by month · since {fmtDay(BUSINESS_START)}</p>
+            <div className="flex gap-3 text-[10px] font-black text-gray-500"><span>■ <span className="text-gray-400">Sales</span></span><span className="text-emerald-400">■ Profit</span><span className="text-red-400">■ Loss</span></div>
+          </div>
+          <MonthChart months={months} />
+          <div className="overflow-x-auto mt-4">
+            <table className="w-full text-left text-xs font-bold whitespace-nowrap">
+              <thead><tr className="text-gray-500 uppercase tracking-widest text-[10px]">
+                <th className="py-2 pr-3">Month</th><th className="pr-3 text-right">Sales</th><th className="pr-3 text-right">F&amp;B sold</th><th className="pr-3 text-right">Fixed</th><th className="pr-3 text-right">Adhoc</th><th className="pr-3 text-right">Other exp.</th><th className="pr-3 text-right">Profit</th><th className="pr-3 text-right">Stock bought</th><th className="pr-3 text-right">Loan repaid</th><th className="pr-3 text-right">Drawn</th><th className="pr-3 text-right">Card paid</th><th className="pr-3 text-right">Cash move</th>
+              </tr></thead>
+              <tbody>
+                {months.slice().reverse().map((m) => {
+                  const fixed = expSum(exp, m.key, monthEnd(m.key), ['Fixed Cost']);
+                  const adhoc = expSum(exp, m.key, monthEnd(m.key), ['Adhoc']);
+                  const other = m.opexAll - fixed - adhoc;
+                  return (
+                    <tr key={m.key} className="border-t border-[#1E293B]">
+                      <td className="py-2 pr-3 text-white">{m.label}</td>
+                      <td className="pr-3 text-right">₹{inr(m.salesRec)}</td>
+                      <td className="pr-3 text-right">₹{inr(m.cogs)}</td>
+                      <td className="pr-3 text-right">₹{inr(fixed)}</td>
+                      <td className="pr-3 text-right">₹{inr(adhoc)}</td>
+                      <td className="pr-3 text-right">₹{inr(other)}</td>
+                      <td className={`pr-3 text-right ${m.profit >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>₹{inr(m.profit)}</td>
+                      <td className="pr-3 text-right text-[#00D0FF]">₹{inr(m.stockAll)}</td>
+                      <td className="pr-3 text-right text-orange-300">₹{inr(m.loanPaid)}</td>
+                      <td className="pr-3 text-right text-orange-300">₹{inr(m.drawPaid)}</td>
+                      <td className="pr-3 text-right text-orange-300">₹{inr(m.cardPaid)}</td>
+                      <td className={`pr-3 text-right ${m.actual >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>₹{inr(m.actual)}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        {/* EXPENSES + LOANS */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          <div className={CARD}>
+            <p className={LABEL}>Where expenses go · {R.label}</p>
+            <div className="mt-3 space-y-2.5">
+              {catRows.length === 0 && <p className="text-sm text-gray-500 font-bold">No expenses in this period.</p>}
+              {catRows.map(([k, v]) => (
+                <div key={k}><div className="flex justify-between text-xs font-bold"><span>{k}</span><span>₹{inr(v)}</span></div><Bar value={v} max={catMax} color="#F97316" /></div>
+              ))}
+            </div>
+            <p className="text-sm font-black mt-3 border-t border-[#1E293B] pt-2">Total ₹{inr(cur.opexAll)}</p>
+          </div>
+          <div className={CARD}>
+            <p className={LABEL}>Loans</p>
+            <div className="mt-3 space-y-2.5">
+              {loans.length === 0 && <p className="text-xs text-orange-300 font-bold">No loan added yet. Use Add entry → New loan.</p>}
+              {loans.map((l: any) => (
+                <div key={l.id}><div className="flex justify-between text-xs font-bold"><span>{l.lender}</span><span>₹{inr(num(l.principal))}</span></div><Bar value={paidTo(String(l.lender || '').trim())} max={num(l.principal) || 1} color="#34D399" /><p className="text-[10px] text-gray-500 font-bold mt-0.5">Paid ₹{inr(paidTo(String(l.lender || '').trim()))} · owe ₹{inr(Math.max(0, num(l.principal) - paidTo(String(l.lender || '').trim())))}</p></div>
+              ))}
+            </div>
+            <p className="text-[11px] text-gray-500 font-bold mt-3">Repaid ₹{inr(repaid)} of ₹{inr(borrowed)} · still owed ₹{inr(owed)}</p>
+          </div>
+        </div>
+
+
       </div>
-    </>
+      </div>
+    </div>
   );
+}
+
+const MANAGE_FIELDS: Record<string, { key: string; label: string; type: string }[]> = {
+  investments: [{ key: 'item', label: 'Item', type: 'text' }, { key: 'category', label: 'Category', type: 'text' }, { key: 'cost', label: 'Cost ₹', type: 'number' }, { key: 'purchase_date', label: 'Date', type: 'date' }],
+  loans: [{ key: 'lender', label: 'Lender', type: 'text' }, { key: 'principal', label: 'Amount ₹', type: 'number' }, { key: 'start_date', label: 'Date', type: 'date' }, { key: 'purpose', label: 'Purpose', type: 'text' }],
+  expenses: [{ key: 'expense_date', label: 'Date', type: 'date' }, { key: 'category', label: 'Category', type: 'text' }, { key: 'amount', label: 'Amount ₹', type: 'number' }, { key: 'payment_method', label: 'Paid by', type: 'text' }, { key: 'status', label: 'Status', type: 'text' }, { key: 'description', label: 'Note', type: 'text' }],
+};
+
+function expSum(exp: any[], a: string, b: string, cats: string[]): number {
+  let t = 0;
+  exp.forEach((e: any) => { const d = dayOf(e, 'expense_date'); if (d && d >= a && d <= b && cats.includes(e.category)) t += num(e.amount); });
+  return t;
 }
