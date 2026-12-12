@@ -280,37 +280,40 @@ function weekdayAverages(days: Record<string, Day>, start: string, end: string, 
   return WEEKDAYS.map((n: string, i: number) => ({ name: n, avg: cnt[i] > 0 ? tot[i] / cnt[i] : null as number | null, days: cnt[i] }));
 }
 
-function fnbRanking(sess: Sess[], cafeRows: CafeRow[], inventory: any[]) {
-  const inv: Record<string, { name: string; price: number; cost: number; stock: number; category: string }> = {};
+// F&B ranking from the figures SAVED with each sale. No current prices are used.
+// Single-item rows are exact (quantity, revenue and cost as saved at the time).
+// Multi-item bills store only one total, so they are reported as bill totals, not split per item.
+function fnbRanking(cafeRows: CafeRow[], inventory: any[]) {
+  const inv: Record<string, { name: string; category: string; stock: number; cost: number }> = {};
   inventory.forEach((i: any) => {
     const name = String(i.item_name || '').split('|')[0].trim(); if (!name) return;
-    inv[name.toLowerCase()] = { name, price: num(i.selling_price), cost: num(i.cost_price), stock: num(i.stock_level), category: String(i.category || '') };
+    inv[name.toLowerCase()] = { name, category: String(i.category || ''), stock: num(i.stock_level), cost: num(i.cost_price) };
   });
-  const items: Record<string, { name: string; qty: number; rev: number; profit: number; known: boolean }> = {};
-  const add = (str: string) => {
-    const cleaned = str.replace(/\[\]\s*\|?/g, '').trim(); if (!cleaned) return;
-    cleaned.split('|').forEach((part: string) => {
-      const t = part.trim(); if (!t || t.startsWith('[')) return;
-      const m = t.match(/^(\d+)\s*x\s*(.+)$/i);
-      const qty = m ? parseInt(m[1], 10) : 1;
-      const name = (m ? m[2] : t).trim(); if (!name) return;
-      const key = name.toLowerCase(); const meta = inv[key];
-      if (meta && meta.category.toLowerCase().startsWith('membership')) return;
-      const it = items[key] || (items[key] = { name: meta ? meta.name : name, qty: 0, rev: 0, profit: 0, known: !!meta });
-      it.qty += qty;
-      if (meta) { it.rev += qty * meta.price; it.profit += qty * (meta.price - meta.cost); }
-    });
-  };
-  sess.forEach((s: Sess) => { if (!s.isManual && s.fnbItems) add(s.fnbItems); });
-  cafeRows.forEach((c: CafeRow) => { if (c.kind === 'fnb') add(c.items); });
+  const items: Record<string, { name: string; qty: number; rev: number; cost: number; profit: number; known: boolean }> = {};
+  let bills = 0; let billRev = 0; let billProfit = 0;
+  cafeRows.forEach((c: CafeRow) => {
+    if (c.kind !== 'fnb' && c.kind !== 'tab') return;
+    const body = String(c.items || '').replace(/^\s*\[[^\]]*\]\s*/, '');
+    const parts = body.split('|').map((t) => t.trim()).filter(Boolean);
+    if (parts.length === 0) return;
+    if (parts.length > 1) { bills += 1; billRev += c.rev; billProfit += c.profit; return; }
+    const m = parts[0].match(/^([+-]?\d+)\s*x\s*(.+)$/i);
+    const qty = m ? parseInt(m[1], 10) : 1;
+    const name = (m ? m[2] : parts[0]).trim(); if (!name) return;
+    const key = name.toLowerCase();
+    if (inv[key] && inv[key].category.toLowerCase().startsWith('membership')) return;
+    const it = items[key] || (items[key] = { name, qty: 0, rev: 0, cost: 0, profit: 0, known: true });
+    it.qty += qty; it.rev += c.rev; it.cost += c.cost; it.profit += c.profit;
+  });
   const sold = Object.keys(items).map((k: string) => items[k]);
+  // Stock on the shelf: quantity x the cost stored in Inventory (until purchase entries are added)
   const slow = Object.keys(inv).map((k: string) => {
     const m = inv[k];
-    if (m.category.toLowerCase().startsWith('membership') || m.price <= 0) return null;
+    if (m.category.toLowerCase().startsWith('membership')) return null;
     return { name: m.name, qty: items[k] ? items[k].qty : 0, stock: m.stock, stockValue: m.stock * m.cost, category: m.category };
   }).filter((x: any) => x !== null) as { name: string; qty: number; stock: number; stockValue: number; category: string }[];
-  slow.sort((a, b) => a.qty - b.qty || b.stock - a.stock);
-  return { sold, slow };
+  slow.sort((x, y) => x.qty - y.qty || y.stock - x.stock);
+  return { sold, slow, bills, billRev, billProfit };
 }
 
 function customerStats(all: Sess[], start: string, end: string, balances: any[], today: string) {
@@ -522,6 +525,7 @@ export default function MasterVault() {
   const [cafeData, setCafeData] = useState<any[]>([]);
   const [inventoryData, setInventoryData] = useState<any[]>([]);
   const [balancesData, setBalancesData] = useState<any[]>([]);
+  const [badData, setBadData] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [loadFailed, setLoadFailed] = useState<string[]>([]);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
@@ -540,8 +544,8 @@ export default function MasterVault() {
 
   const fetchAllData = async () => {
     setIsLoading(true);
-    const [s, c, i, b] = await Promise.all([fetchAllRows('sales'), fetchAllRows('cafe_orders'), fetchAllRows('inventory'), fetchAllRows('customer_balances')]);
-    setSalesData(s.rows); setCafeData(c.rows); setInventoryData(i.rows); setBalancesData(b.rows);
+    const [s, c, i, b, bd] = await Promise.all([fetchAllRows('sales'), fetchAllRows('cafe_orders'), fetchAllRows('inventory'), fetchAllRows('customer_balances'), fetchAllRows('bad_debts')]);
+    setSalesData(s.rows); setCafeData(c.rows); setInventoryData(i.rows); setBalancesData(b.rows); setBadData(bd.failed ? [] : bd.rows);
     const failed: string[] = [];
     if (s.failed) failed.push('Sessions'); if (c.failed) failed.push('Counter / misc sales'); if (i.failed) failed.push('Inventory'); if (b.failed) failed.push('Khata balances');
     setLoadFailed(failed); setLastUpdated(new Date()); setIsLoading(false);
@@ -590,7 +594,7 @@ export default function MasterVault() {
   const wdAvg = useMemo(() => weekdayAverages(engine.days, range.start, range.end, today), [engine, range, today]);
   const wdMax = Math.max(1, ...wdAvg.map((w) => w.avg || 0));
 
-  const fnb = useMemo(() => fnbRanking(sessIn, cafeIn, inventoryData), [sessIn, cafeIn, inventoryData]);
+  const fnb = useMemo(() => fnbRanking(cafeIn, inventoryData), [cafeIn, inventoryData]);
   const fnbTop = useMemo(() => fnb.sold.slice().sort((a, b) => (b[fnbMetric] - a[fnbMetric]) || (b.qty - a.qty)).slice(0, 10), [fnb, fnbMetric]);
   const fnbSlow = fnb.slow.slice(0, 10);
 
@@ -809,7 +813,7 @@ export default function MasterVault() {
                     <tr key={it.name} className="border-t border-[#1E293B]"><td className={`${td} text-gray-500`}>{i + 1}</td><td className={`${td} text-white`}>{it.name}</td><td className={`${td} text-right`}>{it.qty}</td>
                       <td className={`${td} text-right text-gray-300`}>{it.known ? `₹${inr(it.rev)}` : '—'}</td><td className={`${td} text-right text-emerald-400`}>{it.known ? `₹${inr(it.profit)}` : '—'}</td></tr>))}</tbody></table></div>
               )}
-              <p className="text-[10px] text-gray-600 font-bold mt-2">*Estimated from today's menu price and cost price. Quantity is exact. "—" means the item is no longer in your Inventory.</p>
+              <p className="text-[10px] text-gray-600 font-bold mt-2">Read from the figures saved with each sale (price and cost at that time). Single-item sales only. {fnb.bills > 0 ? `${fnb.bills} bill${fnb.bills > 1 ? 's' : ''} with several items (₹${inr(fnb.billRev)} sales, ₹${inr(fnb.billProfit)} profit) are counted in totals, not per item.` : ''}</p>
             </div>
 
             <div className={CARD}>
@@ -915,6 +919,7 @@ export default function MasterVault() {
                     <tr key={r.name} className="border-t border-[#1E293B]"><td className={`${td} text-white`}>{r.name}</td><td className={`${td} text-right text-orange-400`}>₹{inr(r.due)}</td><td className={`${td} text-right text-gray-400`}>{r.oldestDays === 999 ? 'earlier' : `${r.oldestDays} days`}</td></tr>))}</tbody></table></div>
               )}
               <p className="text-[10px] text-gray-600 font-bold mt-2">To receive a payment, use "Pending Dues" on the Live Floor.</p>
+              <p className="text-[11px] font-bold mt-2">Bad debt written off: <span data-k="bad-total" className="text-red-300">₹{inr(badData.reduce((x: number, r: any) => x + num(r.amount), 0))}</span> <span className="text-gray-500">({badData.length} closed)</span></p>
             </div>
           </div>
 
