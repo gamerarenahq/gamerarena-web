@@ -1023,7 +1023,12 @@ export default function GamerarenaMasterERP() {
     setIsProcessing(false);
   };
 
-  const totalFloorPending = sessions.filter(s => ['Active', 'Hold'].includes(s.status)).reduce((sum, s) => sum + Number(s.total) + Number(s.fnb_total || 0), 0);
+  // Only count Hold rows that belong to a session that is still Active on the floor.
+  // A Hold row whose session was already closed (an orphan) is not shown on any card, so it must not be counted here.
+  const liveActiveIds = sessions.filter(s => s.status === 'Active').map(s => s.id);
+  const totalFloorPending = sessions
+    .filter(s => s.status === 'Active' || (s.status === 'Hold' && liveActiveIds.some(id => s.method === `LinkedTo:${id}`)))
+    .reduce((sum, s) => sum + Number(s.total) + Number(s.fnb_total || 0), 0);
   const activeOrReserved = sessions.filter(s => ['Active', 'Reserved'].includes(s.status));
 
   if (!isAuthenticated) {
