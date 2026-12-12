@@ -3,6 +3,7 @@
 
 import { useEffect, useState, useRef } from 'react';
 import { supabase } from './supabaseClient';
+import { busyForDay, clashesOn, suggestFree, windowOf, formatTime, SYSTEM_LIST } from './lib/schedule';
 import { X, User, Clock, ArrowRightLeft, Plus, Minus, Gamepad2, Monitor, Car, IndianRupee, Package, BarChart3, ShoppingCart, MoonStar, Copy, Lock, Tag, Building2, Edit2, Trash2, Users, Book } from 'lucide-react';
 
 function formatINR(num: number) { return Math.round(num || 0).toLocaleString('en-IN'); }
@@ -113,6 +114,9 @@ export default function GamerarenaMasterERP() {
   const [dur, setDur] = useState(1);
   const [extra, setExtra] = useState(0);
   const [time, setTime] = useState('');
+  const [bookingRows, setBookingRows] = useState<any[]>([]);
+  const [slotStart, setSlotStart] = useState('');
+  const [slotDur, setSlotDur] = useState(1);
   const [isBookingMode, setIsBookingMode] = useState(false);
   
   const [payMethod, setPayMethod] = useState('');   // nothing pre-selected: staff must choose
@@ -398,6 +402,8 @@ export default function GamerarenaMasterERP() {
   }, [modal?.type]);
 
   async function fetchSessions() {
+    const { data: bkData } = await supabase.from('bookings').select('*').eq('booking_date', getTodayString());
+    setBookingRows(bkData || []);
     const { data: activeData } = await supabase.from('sales').select('*').in('status', ['Active', 'Hold', 'Reserved']);
     if (activeData) setSessions(activeData); 
   }
@@ -1026,6 +1032,7 @@ export default function GamerarenaMasterERP() {
   // Only count Hold rows that belong to a session that is still Active on the floor.
   // A Hold row whose session was already closed (an orphan) is not shown on any card, so it must not be counted here.
   const liveActiveIds = sessions.filter(s => s.status === 'Active').map(s => s.id);
+  const busyToday = busyForDay(getTodayString(), sessions, bookingRows);
   const totalFloorPending = sessions
     .filter(s => s.status === 'Active' || (s.status === 'Hold' && liveActiveIds.some(id => s.method === `LinkedTo:${id}`)))
     .reduce((sum, s) => sum + Number(s.total) + Number(s.fnb_total || 0), 0);
@@ -1091,6 +1098,7 @@ export default function GamerarenaMasterERP() {
               <div className="flex overflow-x-auto lg:overflow-visible hide-scrollbar gap-2 items-center w-full xl:w-auto pb-1 lg:pb-0 snap-x">
                 <button onClick={() => { setMemberReport(''); setModal({ type: 'members_hub' }); }} className="shrink-0 snap-start flex items-center justify-center gap-1 bg-[#121824] border border-[#1E293B] hover:border-purple-400 hover:text-purple-400 px-3 py-1.5 rounded-xl text-[10px] sm:text-[11px] font-bold transition-all shadow-sm whitespace-nowrap"><Users size={14} /> Members <kbd className="hidden lg:inline-block ml-1 px-1 py-0.5 bg-black/40 border border-[#2D3748] rounded text-[9px] text-gray-500 font-mono">M</kbd></button>
                 <button onClick={() => { setKhataReport(null); setModal({ type: 'khata_hub' }); }} className="shrink-0 snap-start flex items-center justify-center gap-1 bg-[#121824] border border-[#1E293B] hover:border-orange-400 hover:text-orange-400 px-3 py-1.5 rounded-xl text-[10px] sm:text-[11px] font-bold transition-all shadow-sm whitespace-nowrap"><Book size={14} /> Pending Dues <kbd className="hidden lg:inline-block ml-1 px-1 py-0.5 bg-black/40 border border-[#2D3748] rounded text-[9px] text-gray-500 font-mono">P</kbd></button>
+                <button onClick={() => { setSlotStart(''); setSlotDur(1); setModal({ type: 'slots' }); }} className="shrink-0 snap-start flex items-center justify-center gap-1 bg-[#121824] border border-[#1E293B] text-gray-300 hover:text-white px-3 py-2 rounded-xl text-xs font-black">Available slots</button>
                 <button id="btn-close-day" onClick={getEndOfDaySummary} disabled={isProcessing} className="shrink-0 snap-start flex items-center justify-center gap-1 bg-[#121824] border border-[#1E293B] hover:border-emerald-400 hover:text-emerald-400 px-3 py-1.5 rounded-xl text-[10px] sm:text-[11px] font-bold transition-all shadow-sm whitespace-nowrap"><MoonStar size={14} /> Close Day <kbd className="hidden lg:inline-block ml-1 px-1 py-0.5 bg-black/40 border border-[#2D3748] rounded text-[9px] text-gray-500 font-mono">C</kbd></button>
                 <button onClick={() => { setCart([]); setFnbPayMethod('Cash'); setFnbSplitCash(0); setModal({ type: 'fnb', isWalkin: true }); }} className="shrink-0 snap-start flex items-center justify-center gap-1 bg-[#121824] border border-[#1E293B] hover:border-[#00D0FF] hover:text-[#00D0FF] px-3 py-1.5 rounded-xl text-[10px] sm:text-[11px] font-bold transition-all shadow-sm whitespace-nowrap"><ShoppingCart size={14} /> Direct F&B <kbd className="hidden lg:inline-block ml-1 px-1 py-0.5 bg-black/40 border border-[#2D3748] rounded text-[9px] text-gray-500 font-mono">F</kbd></button>
                 <button onClick={() => { setMiscDesc(''); setMiscAmount(''); setMiscPayMethod('Cash'); setMiscSplitCash(0); setModal({ type: 'misc_income' }); }} className="shrink-0 snap-start flex items-center justify-center gap-1.5 bg-[#121824] border border-[#1E293B] hover:border-purple-400 hover:text-purple-400 px-3 py-1.5 rounded-xl text-[10px] sm:text-[11px] font-bold transition-all shadow-sm whitespace-nowrap"><Tag size={14} /> Misc</button>
@@ -1230,6 +1238,15 @@ export default function GamerarenaMasterERP() {
                     )}
 
                     {/* 🟢 UPCOMING BOOKINGS */}
+                    {busyToday.filter(b => b.system === sys.id && b.source === 'booking').length > 0 && (
+                      <div className="mt-2 space-y-1 shrink-0">
+                        {busyToday.filter(b => b.system === sys.id && b.source === 'booking').sort((a, b) => a.start - b.start).map((b, i) => (
+                          <div key={i} className="flex justify-between gap-2 text-[10px] font-black bg-purple-500/10 text-purple-200 border border-purple-500/30 px-2 py-1 rounded-lg">
+                            <span className="whitespace-nowrap">{formatTime(b.start)} – {formatTime(b.end)}</span><span className="truncate">{b.label}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                     {upcomingBookings.length > 0 && (
                       <div className={`mt-3 pt-3 lg:mt-1.5 lg:pt-1.5 border-t border-[#1E293B] space-y-2 lg:space-y-1 shrink-0`}>
                         {!activeSession && <p className="text-[9px] text-gray-500 font-bold uppercase tracking-widest text-center">Upcoming Bookings</p>}
@@ -1265,6 +1282,7 @@ export default function GamerarenaMasterERP() {
               <div className="flex justify-between items-center p-4 sm:p-5 border-b border-[#1E293B] shrink-0 bg-[#0B0E14] w-full min-w-0 rounded-t-2xl">
                   <h2 className="text-lg sm:text-xl font-black text-white truncate pr-2 flex-1">
                     {modal.type === 'checkin' && `Setup ${modal.sys.id}`}
+                    {modal.type === 'slots' && 'Available slots'}
                     {modal.type === 'checkout' && `Checkout ${modal.session.system}`}
                     {modal.type === 'transfer' && `Transfer / Merge`}
                     {modal.type === 'extend' && `Adjust Session Time`}
@@ -1660,8 +1678,49 @@ export default function GamerarenaMasterERP() {
                          );
                       })()}
 
+                      {modal.type === 'slots' && (
+                        <div className="space-y-4 pb-4">
+                          <div className="grid grid-cols-2 gap-3">
+                            <div><label className="text-[10px] text-gray-500 font-bold uppercase ml-1">Start time</label><input type="time" className="w-full bg-[#0B0E14] mt-1 p-3 text-sm rounded-xl border border-[#2D3748] outline-none font-bold [color-scheme:dark]" value={slotStart} onChange={(e: any) => setSlotStart(e.target.value)} /></div>
+                            <div><label className="text-[10px] text-gray-500 font-bold uppercase ml-1">Length</label>
+                              <select className="w-full bg-[#0B0E14] mt-1 p-3 text-sm rounded-xl border border-[#2D3748] outline-none font-bold" value={slotDur} onChange={(e: any) => setSlotDur(Number(e.target.value))}>
+                                {[0.5, 1, 1.5, 2, 2.5, 3, 4].map(h => <option key={h} value={h}>{h} hr</option>)}
+                              </select></div>
+                          </div>
+                          {(() => {
+                            const w = slotStart ? windowOf(slotStart, slotDur) : null;
+                            if (!w) return <p className="text-xs text-gray-500 font-bold">Pick a start time to see which systems are free.</p>;
+                            return (
+                              <div className="space-y-1.5">
+                                {SYSTEM_LIST.map(sysId => {
+                                  const hits = clashesOn(sysId, w, busyToday);
+                                  return (
+                                    <div key={sysId} className={`flex justify-between items-center text-xs font-bold px-3 py-2 rounded-xl border ${hits.length === 0 ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300' : 'border-orange-500/40 bg-orange-500/10 text-orange-300'}`}>
+                                      <span>{sysId}</span>
+                                      <span>{hits.length === 0 ? 'Free' : `${hits[0].label} ${formatTime(hits[0].start)}–${formatTime(hits[0].end)}`}</span>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            );
+                          })()}
+                          <p className="text-[10px] text-gray-500 font-bold">Includes the 10-minute buffer after each booking.</p>
+                        </div>
+                      )}
                       {modal.type === 'checkin' && (
                         <div className="space-y-4 pb-4">
+                          {(() => {
+                            const w = time ? windowOf(time, Number(dur)) : null;
+                            if (!w || !modal.sys) return null;
+                            const hits = clashesOn(modal.sys.id, w, busyToday);
+                            if (hits.length === 0) return null;
+                            const free = suggestFree(w, busyToday, modal.sys.id.startsWith('PS') ? 'PS' : modal.sys.id.startsWith('PC') ? 'PC' : 'SIM');
+                            return (
+                              <div className="bg-orange-500/10 border border-orange-500/40 text-orange-300 text-xs font-bold p-3 rounded-xl">
+                                ⚠ Overlaps {hits.map(h => `${h.label} ${formatTime(h.start)}–${formatTime(h.end)}`).join(', ')} on {modal.sys.id}. Free at this time: {free.length ? free.join(', ') : 'no system'}. You can still continue.
+                              </div>
+                            );
+                          })()}
                           {modal.hasActive ? (
                             <div className="bg-yellow-500/10 text-yellow-500 p-3 rounded-xl text-sm font-bold mb-4 text-center border border-yellow-500/20">System is currently Active. Creating a future reservation.</div>
                           ) : (
