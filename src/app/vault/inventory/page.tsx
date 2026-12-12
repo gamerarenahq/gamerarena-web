@@ -27,6 +27,9 @@ export default function InventoryManager() {
   
   // 🟢 NEW MEMBERSHIP STATES
   const [newExpDate, setNewExpDate] = useState('');
+  const [newPlan, setNewPlan] = useState('Monthly');
+  const [renewId, setRenewId] = useState<any>(null);
+  const [renewVals, setRenewVals] = useState<any>({});
   const [newPayMethod, setNewPayMethod] = useState('UPI');
 
   const [todaySessions, setTodaySessions] = useState<any[]>([]);
@@ -122,6 +125,49 @@ export default function InventoryManager() {
   };
 
   // 🟢 MASSIVE UPGRADE: ONE-CLICK MEMBERSHIP CREATION & FINANCIAL LOGGING
+  // ---------- membership helpers: plan-based warnings and renewal ----------
+  const WARN_DAYS: Record<string, number> = { Weekly: 2, Monthly: 7, Quarterly: 5 };
+  const dayNum = (d: string) => { const [y, m, dd] = String(d).slice(0, 10).split('-').map(Number); return Date.UTC(y, m - 1, dd) / 86400000; };
+  const daysLeft = (d: any): number | null => (d ? Math.round(dayNum(d) - dayNum(getTodayString())) : null);
+  const statusOf = (item: any) => {
+    const d = daysLeft(item.expires_on);
+    if (d === null) return { label: 'No end date', cls: 'text-gray-500' };
+    const w = WARN_DAYS[item.plan_type || 'Monthly'] ?? 7;
+    if (d < 0) return { label: `Expired ${-d} day${-d === 1 ? '' : 's'} ago`, cls: 'text-red-400' };
+    if (d <= w) return { label: `${d} day${d === 1 ? '' : 's'} left`, cls: 'text-amber-400' };
+    return { label: `${d} days left`, cls: 'text-emerald-400' };
+  };
+  const addPlan = (start: string, plan: string): string => {
+    const [y, m, dd] = String(start).slice(0, 10).split('-').map(Number);
+    const t = new Date(Date.UTC(y, m - 1, dd));
+    if (plan === 'Weekly') t.setUTCDate(t.getUTCDate() + 7);
+    else if (plan === 'Quarterly') t.setUTCMonth(t.getUTCMonth() + 3);
+    else t.setUTCMonth(t.getUTCMonth() + 1);
+    return t.toISOString().slice(0, 10);
+  };
+  const openRenew = (item: any) => {
+    const left = daysLeft(item.expires_on);
+    const start = left !== null && left >= 0 ? String(item.expires_on).slice(0, 10) : getTodayString();
+    setRenewId(item.id);
+    setRenewVals({ hours: '', amount: '', gift: false, method: 'Cash', date: addPlan(start, item.plan_type || 'Monthly') });
+  };
+  const saveRenew = async (item: any) => {
+    const hrs = Number(renewVals.hours) || 0;
+    if (hrs <= 0) { alert('Please enter the hours.'); return; }
+    if (!renewVals.date) { alert('Please pick the new end date.'); return; }
+    const amt = renewVals.gift ? 0 : (Number(renewVals.amount) || 0);
+    const cleanName = String(item.item_name).split('|')[0].trim();
+    const upd: any = { stock_level: Number(item.stock_level || 0) + hrs, expires_on: renewVals.date, item_name: `${cleanName} | Exp: ${renewVals.date}` };
+    const r1: any = await supabase.from('inventory').update(upd).eq('id', item.id);
+    if (r1 && r1.error) { alert('Not saved: ' + r1.error.message); return; }
+    if (amt > 0) {
+      const sys = String(item.category).replace('Membership - ', '');
+      const r2: any = await supabase.from('cafe_orders').insert([{ date: getTodayString(), items: `[Retail] ${sys} Membership: ${cleanName} (renewed, ${hrs} hrs)`, total_revenue: amt, total_cost: 0, profit: amt, method: renewVals.method }]);
+      if (r2 && r2.error) alert('Renewed, but the income was not recorded: ' + r2.error.message);
+    }
+    setRenewId(null); fetchInventoryAndStats();
+  };
+
   const handleAddItem = async (e: any) => {
     e.preventDefault();
     
@@ -131,6 +177,7 @@ export default function InventoryManager() {
 
     const { data, error } = await supabase.from('inventory').insert([{
       item_name: finalName, category: newCategory, cost_price: finalCost,
+      expires_on: isMemCat ? newExpDate : null, plan_type: isMemCat ? newPlan : null,
       selling_price: Number(newSellingPrice), stock_level: newStockLevel !== '' ? Number(newStockLevel) : null,
       min_stock_alert: isMemCat ? 0 : 5
     }]).select();
@@ -256,6 +303,14 @@ export default function InventoryManager() {
 
               {isMemCatInput && (
                 <div className="sm:col-span-1 md:col-span-2">
+                  <label className="text-[10px] text-purple-400 font-bold uppercase ml-1">Plan</label>
+                  <select value={newPlan} onChange={e => setNewPlan(e.target.value)} className="w-full bg-[#0B0E14] mt-1 p-3 text-sm rounded-xl border border-[#2D3748] outline-none text-purple-300">
+                    <option>Weekly</option><option>Monthly</option><option>Quarterly</option>
+                  </select>
+                </div>
+              )}
+              {isMemCatInput && (
+                <div className="sm:col-span-1 md:col-span-2">
                   <label className="text-[10px] text-purple-400 font-bold uppercase ml-1">Expiration Date</label>
                   <input required type="date" className="w-full bg-[#0B0E14] mt-1 p-3 text-sm rounded-xl border border-[#2D3748] focus:border-purple-400 outline-none text-purple-300 [color-scheme:dark]" value={newExpDate} onChange={e => setNewExpDate(e.target.value)} />
                 </div>
@@ -308,7 +363,7 @@ export default function InventoryManager() {
                 <table className="w-full text-left text-xs sm:text-sm whitespace-nowrap min-w-[800px]">
                   <thead className="text-[10px] uppercase text-gray-500 font-bold sticky top-0 bg-[#121824] z-10 shadow-sm">
                     <tr>
-                      <th className="p-3 pl-4 sm:pl-2">{isMembershipView ? 'Gamer Name | Expiration Date' : 'Item Name'}</th>
+                      <th className="p-3 pl-4 sm:pl-2">{isMembershipView ? 'Gamer · Plan · Time left' : 'Item Name'}</th>
                       <th className="p-3">Category Move</th>
                       <th className="p-3">{isMembershipView ? 'Base Cost' : 'Purchase (Cost)'}</th>
                       <th className="p-3">{isMembershipView ? 'Upfront Paid (₹)' : 'Selling (Menu)'}</th>
@@ -317,11 +372,22 @@ export default function InventoryManager() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#1E293B]">
-                    {inventory.filter(item => item.category === activeCategory).map(item => (
+                    {inventory.filter(item => item.category === activeCategory).slice().sort((a: any, b: any) => isMembershipView ? String(a.expires_on || '9999').localeCompare(String(b.expires_on || '9999')) : 0).map(item => (
                       <tr key={item.id} className="hover:bg-[#1A2235]/50 transition-colors group">
                         
                         <td className="p-3 pl-4 sm:pl-2">
-                           <input type="text" value={item.item_name} onChange={(e) => handleUpdateItem(item.id, 'item_name', e.target.value)} className={`bg-transparent w-full outline-none font-bold text-white transition-colors border-b border-transparent ${isMembershipView ? 'focus:border-purple-400 focus:text-purple-400' : 'focus:border-[#00D0FF] focus:text-[#00D0FF]'}`} />
+                           {isMembershipView ? (
+                             <div>
+                               <div className="font-bold text-white">{String(item.item_name).split('|')[0].trim()}</div>
+                               <div className="flex flex-wrap items-center gap-2 mt-0.5">
+                                 <span className={`text-[10px] font-black ${statusOf(item).cls}`}>{statusOf(item).label}</span>
+                                 <span className="text-[10px] text-gray-500 font-bold">{item.expires_on ? String(item.expires_on).slice(0, 10) : 'no end date'}</span>
+                                 <select value={item.plan_type || 'Monthly'} onChange={(e) => handleUpdateItem(item.id, 'plan_type', e.target.value)} className="bg-transparent text-[10px] text-purple-300 font-bold outline-none"><option>Weekly</option><option>Monthly</option><option>Quarterly</option></select>
+                               </div>
+                             </div>
+                           ) : (
+                             <input type="text" value={item.item_name} onChange={(e) => handleUpdateItem(item.id, 'item_name', e.target.value)} className={`bg-transparent w-full outline-none font-bold text-white transition-colors border-b border-transparent ${isMembershipView ? 'focus:border-purple-400 focus:text-purple-400' : 'focus:border-[#00D0FF] focus:text-[#00D0FF]'}`} />
+                           )}
                         </td>
 
                         <td className="p-3">
@@ -361,7 +427,7 @@ export default function InventoryManager() {
                             </div>
                           ) : <span className="text-gray-600 text-[10px] sm:text-xs italic">N/A</span>}
                         </td>
-                        <td className="p-3 pr-4 text-right"><button onClick={() => handleDeleteItem(item.id)} className="text-gray-600 hover:text-red-500 p-2 transition-all"><Trash2 size={16}/></button></td>
+                        <td className="p-3 pr-4 text-right whitespace-nowrap">{isMembershipView && (<button onClick={() => openRenew(item)} className="text-[11px] font-black text-purple-300 border border-purple-500/40 px-2.5 py-1 rounded-lg mr-2">Renew</button>)}<button onClick={() => handleDeleteItem(item.id)} className="text-gray-600 hover:text-red-500 p-2 transition-all"><Trash2 size={16}/></button></td>
                       </tr>
                     ))}
                     {inventory.filter(item => item.category === activeCategory).length === 0 && (
@@ -372,6 +438,47 @@ export default function InventoryManager() {
               </div>
             </div>
           </section>
+
+          {renewId !== null && (() => {
+            const item = inventory.find((x: any) => x.id === renewId);
+            if (!item) return null;
+            return (
+              <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+                <div className="bg-[#121824] border border-purple-500/40 rounded-3xl p-5 sm:p-6 w-full max-w-md space-y-4">
+                  <div className="flex justify-between items-center">
+                    <h3 className="font-black text-lg">Renew {String(item.item_name).split('|')[0].trim()}</h3>
+                    <button onClick={() => setRenewId(null)} className="text-gray-400 hover:text-white font-black">✕</button>
+                  </div>
+                  <div>
+                    <label className="text-[10px] text-purple-400 font-bold uppercase ml-1">Hours to add</label>
+                    <input type="number" step="0.5" className="w-full bg-[#0B0E14] mt-1 p-3 text-sm rounded-xl border border-[#2D3748] outline-none font-bold" value={renewVals.hours} onChange={(e: any) => setRenewVals({ ...renewVals, hours: e.target.value })} />
+                  </div>
+                  <label className="flex items-center gap-2 text-xs font-bold text-gray-300"><input type="checkbox" checked={!!renewVals.gift} onChange={(e: any) => setRenewVals({ ...renewVals, gift: e.target.checked })} /> Gift for a close one (no income)</label>
+                  {!renewVals.gift && (
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="text-[10px] text-purple-400 font-bold uppercase ml-1">Amount charged (₹)</label>
+                        <input type="number" className="w-full bg-[#0B0E14] mt-1 p-3 text-sm rounded-xl border border-[#2D3748] outline-none font-bold" value={renewVals.amount} onChange={(e: any) => setRenewVals({ ...renewVals, amount: e.target.value })} />
+                      </div>
+                      <div>
+                        <label className="text-[10px] text-purple-400 font-bold uppercase ml-1">Paid by</label>
+                        <select className="w-full bg-[#0B0E14] mt-1 p-3 text-sm rounded-xl border border-[#2D3748] outline-none" value={renewVals.method} onChange={(e: any) => setRenewVals({ ...renewVals, method: e.target.value })}><option>Cash</option><option>UPI</option></select>
+                      </div>
+                    </div>
+                  )}
+                  <div>
+                    <label className="text-[10px] text-purple-400 font-bold uppercase ml-1">New end date</label>
+                    <input type="date" className="w-full bg-[#0B0E14] mt-1 p-3 text-sm rounded-xl border border-[#2D3748] outline-none [color-scheme:dark]" value={renewVals.date} onChange={(e: any) => setRenewVals({ ...renewVals, date: e.target.value })} />
+                    <p className="text-[10px] text-gray-500 font-bold mt-1 ml-1">Suggested from the plan ({item.plan_type || 'Monthly'}). Change it if needed.</p>
+                  </div>
+                  <div className="flex gap-2">
+                    <button onClick={() => saveRenew(item)} className="flex-1 bg-purple-500 text-white py-3 rounded-xl font-black text-sm">Save renewal</button>
+                    <button onClick={() => setRenewId(null)} className="px-4 bg-[#1A2235] text-gray-300 rounded-xl text-sm font-black">Cancel</button>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
 
           <section className="space-y-4 sm:space-y-6 pt-6 border-t border-[#1E293B]">
             <div className="flex justify-between items-center">
