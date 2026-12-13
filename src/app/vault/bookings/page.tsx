@@ -9,8 +9,6 @@ const PIN_HASH = 'a36aef5a11c4073fbe60314fc9df530a9d5f986533594d1f5190742ff9e0e4
 const PIN_KEY = 'gr_pin_ok';
 const IST = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' });
 const LENGTHS: { hrs: number; label: string }[] = [{ hrs: 1, label: '1 hour' }, { hrs: 1.5, label: '1.5 hours' }, { hrs: 2, label: '2 hours' }, { hrs: 3, label: '3 hours' }];
-const TIMES: string[] = [];
-for (let m = 10 * 60; m <= 23 * 60 + 30; m += 30) TIMES.push(`${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`);
 
 const card = 'bg-[#121824] border border-[#1E293B] rounded-2xl p-4 sm:p-5';
 const big = 'w-full bg-[#0B0E14] border border-[#2D3748] rounded-xl p-4 text-base font-bold text-white outline-none';
@@ -183,10 +181,8 @@ export default function BookingsPage() {
 
             <div>
               <p className="font-black mb-2">2. What time?</p>
-              <select className={big} value={form.time} onChange={(e: any) => setForm({ ...form, time: e.target.value })}>
-                <option value="">Choose a time</option>
-                {TIMES.map((t) => <option key={t} value={t}>{formatTime(parseTime(t) || 0)}</option>)}
-              </select>
+              <input type="time" step={1800} className={big} value={form.time} onChange={(e: any) => setForm({ ...form, time: e.target.value })} />
+              <p className="text-xs text-gray-500 font-bold mt-2">Type the time. The answer below updates straight away.</p>
             </div>
 
             <div>
