@@ -1033,6 +1033,11 @@ export default function GamerarenaMasterERP() {
   // A Hold row whose session was already closed (an orphan) is not shown on any card, so it must not be counted here.
   const liveActiveIds = sessions.filter(s => s.status === 'Active').map(s => s.id);
   const busyToday = busyForDay(getTodayString(), sessions, bookingRows);
+  const nowParts = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date());
+  const nowMin = (Number(nowParts.slice(0, 2)) * 60) + Number(nowParts.slice(3, 5));
+  const nowHHMM = nowParts.slice(0, 5);
+  // Bookings still to come on this system (not the ones that have already ended)
+  const upcomingFor = (sysId: string) => busyToday.filter(b => b.system === sysId && b.source === 'booking' && b.end > nowMin).sort((a, b) => a.start - b.start);
   const totalFloorPending = sessions
     .filter(s => s.status === 'Active' || (s.status === 'Hold' && liveActiveIds.some(id => s.method === `LinkedTo:${id}`)))
     .reduce((sum, s) => sum + Number(s.total) + Number(s.fnb_total || 0), 0);
@@ -1238,9 +1243,9 @@ export default function GamerarenaMasterERP() {
                     )}
 
                     {/* 🟢 UPCOMING BOOKINGS */}
-                    {busyToday.filter(b => b.system === sys.id && b.source === 'booking').length > 0 && (
+                    {upcomingFor(sys.id).length > 0 && (
                       <div className="mt-2 space-y-1 shrink-0">
-                        {busyToday.filter(b => b.system === sys.id && b.source === 'booking').sort((a, b) => a.start - b.start).map((b, i) => (
+                        {upcomingFor(sys.id).map((b, i) => (
                           <div key={i} className="flex justify-between gap-2 text-[10px] font-black bg-purple-500/10 text-purple-200 border border-purple-500/30 px-2 py-1 rounded-lg">
                             <span className="whitespace-nowrap">{formatTime(b.start)} – {formatTime(b.end)}</span><span className="truncate">{b.label}</span>
                           </div>
@@ -1697,7 +1702,7 @@ export default function GamerarenaMasterERP() {
                                   return (
                                     <div key={sysId} className={`flex justify-between items-center text-xs font-bold px-3 py-2 rounded-xl border ${hits.length === 0 ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300' : 'border-orange-500/40 bg-orange-500/10 text-orange-300'}`}>
                                       <span>{sysId}</span>
-                                      <span>{hits.length === 0 ? 'Free' : `${hits[0].label} ${formatTime(hits[0].start)}–${formatTime(hits[0].end)}`}</span>
+                                      <span className="flex items-center gap-2">{hits.length === 0 ? <>Free <button onClick={() => window.open(`/vault/bookings?system=${sysId}&time=${slotStart}&dur=${slotDur}`, '_blank')} className="bg-emerald-500 text-black px-3 py-1 rounded-lg font-black">Book</button></> : `${hits[0].label} ${formatTime(hits[0].start)}–${formatTime(hits[0].end)}`}</span>
                                     </div>
                                   );
                                 })}
@@ -1710,7 +1715,7 @@ export default function GamerarenaMasterERP() {
                       {modal.type === 'checkin' && (
                         <div className="space-y-4 pb-4">
                           {(() => {
-                            const w = time ? windowOf(time, Number(dur)) : null;
+                            const w = windowOf(time || nowHHMM, Number(dur));
                             if (!w || !modal.sys) return null;
                             const hits = clashesOn(modal.sys.id, w, busyToday);
                             if (hits.length === 0) return null;
