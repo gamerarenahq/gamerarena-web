@@ -340,8 +340,8 @@ export default function InventoryManager() {
               </button>
             </form>
 
-            <div className={`bg-[#121824] rounded-2xl border ${isMembershipView ? 'border-purple-500/50 shadow-[0_0_20px_rgba(168,85,247,0.1)]' : 'border-[#1E293B]'} overflow-hidden flex flex-col h-[500px] transition-all`}>
-              <div className="flex gap-2 p-3 sm:p-4 border-b border-[#1E293B] overflow-x-auto bg-[#0B0E14] custom-scrollbar shrink-0">
+            <div className={`bg-[#121824] rounded-2xl border ${isMembershipView ? 'border-purple-500/50 shadow-[0_0_20px_rgba(168,85,247,0.1)]' : 'border-[#1E293B]'} overflow-hidden flex flex-col lg:h-[500px] transition-all`}>
+              <div className="flex flex-wrap gap-2 p-3 sm:p-4 border-b border-[#1E293B] bg-[#0B0E14] shrink-0">
                 {categories.map(cat => {
                   const isCatMem = cat.startsWith('Membership - ');
                   return (
