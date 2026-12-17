@@ -17,7 +17,6 @@ import { Lock, AlertCircle, CheckCircle2, Trash2, Plus, X, Monitor, Package, Bar
 const PIN_HASH = 'fdf668ada3c7140e2f35e13a237d372713f40a9f086827fd3ee961bb7c1e1fb6';
 const LEGACY_CUTOFF = '2026-07-18';       // older sessions stored F&B inside "total"
 const BUSINESS_START = '2026-03-19';      // hardware bought before business started
-const ANCHOR = { date: '2026-12-09', bank: 55110.8, cash: 4200 };   // balances you gave on 9 Dec 2026
 const CARD_STATEMENT_DAY = 12;            // statement generated on the 12th
 const CARD_DUE_DAY = 30;                  // pay by the 30th
 
@@ -158,6 +157,41 @@ function figures(a: string, b: string, sales: any[], cafe: any[], exp: any[], lo
   };
 }
 
+// Money in and out, split into cash and bank, for a date range. Same rules as figures().
+function splitMovement(a: string, b: string, sales: any[], cafe: any[], exp: any[], loans: any[], invs: any[]) {
+  let cash = 0; let bank = 0;
+  const inR = (d: string) => d >= a && d <= b;
+  const addReceived = (method: string, amt: number) => {
+    const p = parseMethod(method, amt);
+    if (!p.known) return;
+    cash += p.cash; bank += p.upi + p.other;
+  };
+  sales.forEach((x: any) => {
+    if (String(x.status || '').trim() !== 'Completed') return;
+    const d = dayOf(x, 'date'); if (!d || !inR(d)) return;
+    const raw = num(x.total); const fnb = num(x.fnb_total);
+    addReceived(String(x.method || ''), d < LEGACY_CUTOFF ? raw : raw + fnb);
+  });
+  cafe.forEach((c: any) => {
+    const d = dayOf(c, 'date'); if (!d || !inR(d)) return;
+    const it = String(c.items || ''); const meth = String(c.method || '').trim();
+    if (!it.includes('[Retail]') && (meth.toLowerCase() === 'tab' || it.startsWith('[Tab Update]'))) return;
+    addReceived(meth, num(c.total_revenue));
+  });
+  exp.forEach((e: any) => {
+    const d = dayOf(e, 'expense_date'); if (!d || !inR(d)) return;
+    if (isCard(e) || isPending(e)) return;
+    const amt = num(e.amount); const k = kindOf(e.category);
+    if (k === 'deposit') { cash -= amt; bank += amt; return; }
+    const sign = k === 'capital' ? 1 : -1;
+    const m = String(e.payment_method || '');
+    if (m === 'Cash') cash += sign * amt; else bank += sign * amt;
+  });
+  invs.forEach((i: any) => { const d = dayOf(i, 'purchase_date'); if (d && inR(d)) bank -= num(i.cost); });
+  loans.forEach((l: any) => { const d = dayOf(l, 'start_date'); if (d && inR(d)) bank += num(l.principal); });
+  return { cash, bank };
+}
+
 // Credit card statements: purchase on day D belongs to the statement closing on the 12th on or after D.
 function statementDue(d: string): string {
   const [y, m, dd] = d.split('-').map(Number);
@@ -255,6 +289,8 @@ export default function FinanceDashboard() {
   const [form, setForm] = useState<any>(blankForm());
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [showAdd, setShowAdd] = useState(true);
+  const [anchors, setAnchors] = useState<any[]>([]);
+  const [balForm, setBalForm] = useState<any>({ date: '', bank: '', cash: '' });
   const [manageTab, setManageTab] = useState('Investments');
   const [editKey, setEditKey] = useState<string | null>(null);
   const [editVals, setEditVals] = useState<any>({});
@@ -280,7 +316,8 @@ export default function FinanceDashboard() {
 
   const load = async () => {
     setBusy(true);
-    const [s, c, e, l, i, bal, bd] = await Promise.all([fetchAll('sales'), fetchAll('cafe_orders'), fetchAll('expenses'), fetchAll('loans'), fetchAll('investments'), fetchAll('customer_balances'), fetchAll('bad_debts')]);
+    const [s, c, e, l, i, bal, bd, anc] = await Promise.all([fetchAll('sales'), fetchAll('cafe_orders'), fetchAll('expenses'), fetchAll('loans'), fetchAll('investments'), fetchAll('customer_balances'), fetchAll('bad_debts'), fetchAll('cash_anchor')]);
+    setAnchors(anc.rows.slice().sort((a: any, b: any) => (String(a.anchor_date) < String(b.anchor_date) ? -1 : 1)));
     setSales(s.rows); setCafe(c.rows); setExp(e.rows); setLoans(l.rows); setInvs(i.rows); setBalances(bal.rows); setBads(bd.failed ? [] : bd.rows);
     const f: string[] = [];
     if (s.failed) f.push('Sales'); if (c.failed) f.push('Counter sales'); if (e.failed) f.push('Expenses'); if (l.failed) f.push('Loans'); if (i.failed) f.push('Investments');
@@ -299,7 +336,11 @@ export default function FinanceDashboard() {
   const cur = useMemo(() => figures(R.a, R.b, sales, cafe, exp, loans, invs), [R, sales, cafe, exp, loans, invs]);
   const life = useMemo(() => figures('2000-01-01', today, sales, cafe, exp, loans, invs), [sales, cafe, exp, loans, invs, today]);
   const sinceStart = useMemo(() => figures(BUSINESS_START, today, sales, cafe, exp, loans, invs), [sales, cafe, exp, loans, invs, today]);
-  const moveSinceAnchor = useMemo(() => figures(addDays(ANCHOR.date, 1), today, sales, cafe, exp, loans, invs), [sales, cafe, exp, loans, invs, today]);
+  const latestAnchor = anchors.length ? anchors[anchors.length - 1] : null;
+  const anchor = latestAnchor ? { date: String(latestAnchor.anchor_date).slice(0, 10), bank: num(latestAnchor.bank), cash: num(latestAnchor.cash) } : { date: '2000-01-01', bank: 0, cash: 0 };
+  const movedSplit = useMemo(() => splitMovement(addDays(anchor.date, 1), today, sales, cafe, exp, loans, invs), [anchor.date, sales, cafe, exp, loans, invs, today]);
+  const cashInHand = anchor.cash + movedSplit.cash;
+  const bankNow = anchor.bank + movedSplit.bank;
 
   // Month by month, from business start to this month
   const months = useMemo(() => {
@@ -324,7 +365,7 @@ export default function FinanceDashboard() {
   const finishDate = monthsLeft !== null ? (() => { const [y, mo] = today.split('-').map(Number); const t = new Date(Date.UTC(y, mo - 1 + monthsLeft, 1)); return t.toLocaleString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' }); })() : null;
   const milestones = [25, 50, 75, 100];
 
-  const cashNow = ANCHOR.bank + ANCHOR.cash + moveSinceAnchor.actual;
+  const cashNow = cashInHand + bankNow;
   const borrowed = loans.reduce((s: number, l: any) => s + num(l.principal), 0);
   const repaid = life.loanPaid;
   const owed = borrowed - repaid;
@@ -497,6 +538,32 @@ export default function FinanceDashboard() {
         </div>
 
         {loadFailed.length > 0 && <div className="bg-red-500/10 border border-red-500/40 text-red-300 text-xs font-bold p-4 rounded-2xl">Could not load: {loadFailed.join(', ')}. Numbers may be incomplete. Reload.</div>}
+
+        {/* CASH AND BANK: enter once, then it moves by itself */}
+        <div className={CARD}>
+          <div className="flex flex-col md:flex-row md:items-end justify-between gap-3 mb-3">
+            <div>
+              <p className={LABEL}>Cash and bank now</p>
+              <p className="text-[11px] text-gray-500 font-bold mt-1">{latestAnchor ? `Counted on ${fmtDay(anchor.date)}. It moves automatically with every sale, expense and payment since then.` : 'No balance entered yet. Count your cash and bank, enter it below, and it will move by itself from then on.'}</p>
+            </div>
+            <div className="flex items-end gap-2 flex-wrap">
+              <input type="date" className={`${inputCls} [color-scheme:dark]`} value={balForm.date || today} onChange={(e: any) => setBalForm({ ...balForm, date: e.target.value })} />
+              <input type="number" placeholder="Bank ₹" className={inputCls} value={balForm.bank} onChange={(e: any) => setBalForm({ ...balForm, bank: e.target.value })} />
+              <input type="number" placeholder="Cash ₹" className={inputCls} value={balForm.cash} onChange={(e: any) => setBalForm({ ...balForm, cash: e.target.value })} />
+              <button onClick={async () => {
+                if (!balForm.bank && !balForm.cash) return alert('Enter the bank and cash amounts you counted.');
+                const res: any = await supabase.from('cash_anchor').insert([{ anchor_date: balForm.date || today, bank: num(balForm.bank), cash: num(balForm.cash) }]);
+                if (res && res.error) return alert('Not saved: ' + res.error.message);
+                setBalForm({ date: '', bank: '', cash: '' }); load();
+              }} className="bg-emerald-500 text-black px-4 py-3 rounded-xl text-sm font-black">Save balance</button>
+            </div>
+          </div>
+          <div className="grid grid-cols-3 gap-3">
+            <div className="bg-[#0B0E14] border border-[#1E293B] rounded-xl p-3"><p className="text-[10px] text-gray-500 font-black uppercase">Cash in hand</p><p data-k="cash-hand" className="text-xl font-black text-emerald-400">₹{inr(cashInHand)}</p></div>
+            <div className="bg-[#0B0E14] border border-[#1E293B] rounded-xl p-3"><p className="text-[10px] text-gray-500 font-black uppercase">Bank</p><p data-k="bank-now" className="text-xl font-black text-[#00D0FF]">₹{inr(bankNow)}</p></div>
+            <div className="bg-[#0B0E14] border border-[#1E293B] rounded-xl p-3"><p className="text-[10px] text-gray-500 font-black uppercase">Total available</p><p data-k="total-now" className="text-xl font-black text-white">₹{inr(cashNow)}</p></div>
+          </div>
+        </div>
 
         {/* HERO: COST RECOVERED */}
         <div className={`${CARD} border-[#00D0FF]/30`}>
