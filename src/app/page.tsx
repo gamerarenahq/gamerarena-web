@@ -1280,7 +1280,7 @@ export default function GamerarenaMasterERP() {
         {/* 🟢 SAFE MODAL OVERLAY */}
         {modal && (
           <div id="modal-backdrop" className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm overflow-y-auto p-4 sm:p-6 flex items-center justify-center">
-            <div className="bg-[#121824] border border-[#1E293B] rounded-2xl flex flex-col shadow-2xl relative w-full transition-all duration-200"
+            <div className="bg-[#121824] border border-[#1E293B] rounded-2xl flex flex-col shadow-2xl relative w-full transition-all duration-200 max-h-[100dvh] sm:max-h-[92vh] overflow-hidden"
                  style={{ maxWidth: modal.type === 'fnb' ? '1100px' : '480px' }}>
 
               {/* MODAL HEADER */}
@@ -1307,10 +1307,10 @@ export default function GamerarenaMasterERP() {
                 
                 {/* 🟢 MOBILE-SAFE F&B MODAL */}
                 {modal.type === 'fnb' ? (
-                   <div className="flex flex-col lg:flex-row w-full bg-[#05070A] rounded-b-2xl overflow-hidden">
+                   <div className="flex flex-col lg:flex-row w-full flex-1 min-h-0 bg-[#05070A] rounded-b-2xl overflow-hidden">
                       
                       {/* LEFT PANEL: Menu */}
-                      <div className="flex-1 flex flex-col border-b lg:border-b-0 lg:border-r border-[#1E293B]">
+                      <div className="flex-1 min-h-0 flex flex-col border-b lg:border-b-0 lg:border-r border-[#1E293B]">
                          
                          <div className="p-4 border-b border-[#1E293B] bg-[#121824] shrink-0 w-full overflow-hidden">
                             {!modal.isWalkin && (
@@ -1326,7 +1326,7 @@ export default function GamerarenaMasterERP() {
                             </div>
                          </div>
                          
-                         <div className="w-full p-4 lg:max-h-[60vh] lg:overflow-y-auto custom-scrollbar bg-[#0B0E14]">
+                         <div className="w-full p-4 flex-1 min-h-0 overflow-y-auto lg:flex-none lg:max-h-[60vh] custom-scrollbar bg-[#0B0E14]">
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-3 w-full pb-4">
                                {cafeMenu
                                   .filter(item => item.category === fnbCategory)
@@ -1374,8 +1374,8 @@ export default function GamerarenaMasterERP() {
                       </div>
 
                       {/* RIGHT PANEL: Cart */}
-                      <div className="w-full lg:w-80 xl:w-96 flex flex-col shrink-0 bg-[#0B0E14]">
-                         <div className="w-full p-4 lg:max-h-[50vh] lg:overflow-y-auto custom-scrollbar flex-1">
+                      <div className="w-full lg:w-80 xl:w-96 flex flex-col shrink-0 bg-[#0B0E14] max-h-[38vh] lg:max-h-none">
+                         <div className="w-full p-4 lg:max-h-[50vh] overflow-y-auto custom-scrollbar flex-1">
                             <h3 className="font-black text-gray-500 text-[10px] uppercase mb-3 shrink-0">{modal.isWalkin ? "New Cart" : "Current Tab"}</h3>
                             {cart.length === 0 ? <p className="text-xs text-gray-600 italic text-center py-4 shrink-0">No items added yet.</p> : (
                               <div className="space-y-2 pr-2">
