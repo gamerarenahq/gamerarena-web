@@ -95,6 +95,7 @@ function overlapsOn(sys: string, win: { start: number; end: number }, list: Busy
 const glass = 'bg-white/[0.04] border border-white/10 rounded-3xl';
 const label = 'text-[10px] font-black uppercase tracking-[0.18em] text-white/40';
 const input = 'w-full bg-white/[0.05] border border-white/10 rounded-2xl px-4 py-3 text-[15px] font-semibold text-white placeholder:text-white/30 outline-none focus:border-[#00D0FF]/60';
+const pick = (on: boolean) => `rounded-xl text-sm font-black border-2 ${on ? 'border-[#00D0FF] bg-[#00D0FF]/15 text-white' : 'border-white/10 bg-white/[0.03] text-white/70'}`;
 const grad = 'bg-gradient-to-r from-[#00D0FF] to-[#7C5CFF] text-black';
 
 export default function BookingsPage() {
@@ -106,6 +107,7 @@ export default function BookingsPage() {
   const [sales, setSales] = useState<any[]>([]);
   const [busy, setBusy] = useState(false);
   const [now, setNow] = useState(nowMinutes());
+  const [editing, setEditing] = useState<any>(null);
   const [sel, setSel] = useState<any>({ system: '', time: '', dur: 1, controllers: 1, name: '', phone: '', paid: '' });
 
   useEffect(() => {
@@ -175,6 +177,30 @@ export default function BookingsPage() {
     setTab('today'); load();
   };
 
+  const openEdit = (b: any) => {
+    const m0 = parseTime(b.start_time) || 0;
+    setEditing({ id: b.id, system: b.system_id, time: `${String(Math.floor(m0 / 60)).padStart(2, '0')}:${String(m0 % 60).padStart(2, '0')}`, dur: Number(b.duration || 1), controllers: Number(b.controllers || 1), name: b.customer_name, phone: cleanPhone(b.phone_number), paid: String(b.paid_amount || ''), date: String(b.booking_date).slice(0, 10) });
+  };
+  const saveEdit = async () => {
+    if (!editing || busy) return;
+    const ew = windowOf(editing.time, Number(editing.dur));
+    if (!ew) return alert('Please type the start time.');
+    if (!editing.name.trim()) return alert('Please type the name.');
+    if (cleanPhone(editing.phone).length !== 10) return alert('The phone number must be 10 digits.');
+    const others = busyForDay(editing.date, daySales, bookings.filter((x) => String(x.id) !== String(editing.id)));
+    const hits = overlapsOn(editing.system, ew, others);
+    if (hits.length) return alert(`${editing.system} is taken then by ${hits[0].label}. Pick another time.`);
+    setBusy(true);
+    const res: any = await supabase.from('bookings').update({
+      customer_name: editing.name.trim(), phone_number: cleanPhone(editing.phone), system_id: editing.system,
+      start_time: formatTime(ew.start), duration: Number(editing.dur), controllers: isPS(editing.system) ? Number(editing.controllers) : 1,
+      paid_amount: Number(editing.paid) || 0, paid_method: Number(editing.paid) > 0 ? 'Cash' : null,
+    }).eq('id', editing.id);
+    setBusy(false);
+    if (res && res.error) return alert('Could not save: ' + res.error.message);
+    setEditing(null); load();
+  };
+
   const came = async (b: any) => {
     if (busy) return;
     const bw = windowOf(b.start_time, Number(b.duration || 1));
@@ -222,6 +248,53 @@ export default function BookingsPage() {
     load();
   };
 
+  // Edit panel (Booked bookings only)
+  const editPanel = editing ? (() => {
+    const ew = editing.time ? windowOf(editing.time, Number(editing.dur)) : null;
+    const ed = (k: string, v: any) => setEditing({ ...editing, [k]: v });
+    return (
+      <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-3">
+        <div className="w-full max-w-md bg-[#0B0E14] border border-white/10 rounded-3xl p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <p className="font-black text-lg">Edit booking</p>
+            <button onClick={() => setEditing(null)} className="text-white/50 font-bold px-2">Close</button>
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            {SYSTEM_LIST.map((x) => <button key={x} onClick={() => ed('system', x)} className={`${pick(editing.system === x)} py-2`}>{x}</button>)}
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <input type="time" step={60} className={input} value={editing.time} onChange={(e: any) => ed('time', e.target.value)} />
+            <div className="grid grid-cols-4 gap-1">
+              {DURATIONS.map((d) => <button key={d.hrs} onClick={() => ed('dur', d.hrs)} className={`${pick(Number(editing.dur) === d.hrs)} py-2 text-[11px]`}>{d.t}</button>)}
+            </div>
+          </div>
+          {isPS(editing.system) && (
+            <div className="flex items-center justify-between rounded-2xl border border-white/10 px-4 py-2">
+              <span className="text-sm font-bold text-white/60">Players</span>
+              <div className="flex items-center gap-3">
+                <button onClick={() => ed('controllers', Math.max(1, editing.controllers - 1))} className="w-8 h-8 rounded-full bg-white/10 font-black">−</button>
+                <span className="font-black">{editing.controllers}</span>
+                <button onClick={() => ed('controllers', Math.min(4, editing.controllers + 1))} className="w-8 h-8 rounded-full bg-white/10 font-black">+</button>
+              </div>
+            </div>
+          )}
+          <div className="grid grid-cols-2 gap-2">
+            <input className={input} placeholder="Name" value={editing.name} onChange={(e: any) => ed('name', e.target.value)} />
+            <input className={input} placeholder="Phone (10 digits)" inputMode="numeric" value={editing.phone} onChange={(e: any) => ed('phone', cleanPhone(e.target.value))} />
+            <input className={`${input} col-span-2`} placeholder="Paid now ₹" inputMode="numeric" value={editing.paid} onChange={(e: any) => ed('paid', e.target.value)} />
+          </div>
+          <div className="flex items-center justify-between gap-3 pt-1">
+            <div>
+              <p className="text-[11px] text-white/40 font-semibold">{ew ? `${formatTime(ew.start)} – ${formatTime(ew.end)} · ${editing.system}` : 'Pick a time'}</p>
+              <p className="text-xl font-black">₹{priceFor(editing.system, Number(editing.dur), isPS(editing.system) ? Number(editing.controllers) - 1 : 0)}</p>
+            </div>
+            <button onClick={saveEdit} disabled={busy} className={`${grad} px-6 py-3 rounded-2xl font-black text-sm disabled:opacity-40`}>{busy ? 'Saving…' : 'Save changes'}</button>
+          </div>
+        </div>
+      </div>
+    );
+  })() : null;
+
   if (!unlocked) {
     return (
       <div className="min-h-[100dvh] bg-[#06080E] text-white flex items-center justify-center p-5" style={{ backgroundImage: 'radial-gradient(circle at 20% 0%, rgba(0,208,255,0.18), transparent 45%), radial-gradient(circle at 90% 100%, rgba(124,92,255,0.18), transparent 40%)' }}>
@@ -238,6 +311,7 @@ export default function BookingsPage() {
 
   return (
     <div className="min-h-[100dvh] bg-[#06080E] text-white flex flex-col" style={{ backgroundImage: 'radial-gradient(circle at 15% 0%, rgba(0,208,255,0.12), transparent 40%), radial-gradient(circle at 95% 100%, rgba(124,92,255,0.10), transparent 35%)' }}>
+      {editPanel}
 
       {/* top bar */}
       <div className="flex items-center justify-between px-4 pt-4 pb-3">
@@ -397,6 +471,7 @@ export default function BookingsPage() {
                 {!done && (
                   <div className="flex flex-wrap gap-2 mt-3">
                     {st === 'Booked' && <button onClick={() => came(b)} className={`${grad} px-4 py-2 rounded-xl text-sm font-black`}>Came</button>}
+                    {st === 'Booked' && <button onClick={() => openEdit(b)} className="bg-white/[0.06] px-4 py-2 rounded-xl text-sm font-bold text-white">Edit</button>}
                     {st === 'Booked' && <button onClick={() => setStatus(b, 'No-Show')} className="bg-white/[0.06] px-4 py-2 rounded-xl text-sm font-bold text-white/70">Didn't come</button>}
                     {st === 'Booked' && <button onClick={() => setStatus(b, 'Cancelled')} className="bg-white/[0.06] px-4 py-2 rounded-xl text-sm font-bold text-red-300">Cancel</button>}
                     {st === 'On floor' && <button onClick={() => plusHour(b)} className="bg-white/[0.06] px-4 py-2 rounded-xl text-sm font-bold">+1 hour</button>}
