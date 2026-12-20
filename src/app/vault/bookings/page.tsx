@@ -57,6 +57,11 @@ function minLabel(m: number): string {
 }
 function chipLabel(t: string): string { return minLabel(parseTime(t) || 0); }
 
+// Real overlap only: two bookings clash if they share the same minutes. The 10-minute buffer is not enforced here.
+function overlapsOn(sys: string, win: { start: number; end: number }, list: Busy[]): Busy[] {
+  return list.filter((x) => x.system === sys && win.start < x.end && x.start < win.end);
+}
+
 const glass = 'bg-white/[0.04] border border-white/10 rounded-3xl';
 const label = 'text-[10px] font-black uppercase tracking-[0.18em] text-white/40';
 const input = 'w-full bg-white/[0.05] border border-white/10 rounded-2xl px-4 py-3 text-[15px] font-semibold text-white placeholder:text-white/30 outline-none focus:border-[#00D0FF]/60';
@@ -112,7 +117,7 @@ export default function BookingsPage() {
     if (!sel.system) return 'free';
     const w = windowOf(t, Number(sel.dur));
     if (!w) return 'free';
-    return clashesOn(sel.system, w, busyList).length ? 'busy' : 'free';
+    return overlapsOn(sel.system, w, busyList).length ? 'busy' : 'free';
   };
   // Next booking on a system (for the system cards)
   const nextOn = (sys: string) => {
@@ -121,8 +126,9 @@ export default function BookingsPage() {
   };
   const w = sel.time ? windowOf(sel.time, Number(sel.dur)) : null;
   const price = sel.system ? priceFor(sel.system, Number(sel.dur), isPS(sel.system) ? Number(sel.controllers) - 1 : 0) : 0;
-  const clash = w && sel.system ? clashesOn(sel.system, w, busyList) : [];
-  const ready = !!sel.system && !!w && !!sel.name.trim() && clash.length === 0;
+  const clash = w && sel.system ? overlapsOn(sel.system, w, busyList) : [];
+  const pastTyped = !!w && isToday && w.start < now;
+  const ready = !!sel.system && !!w && !!sel.name.trim() && clash.length === 0 && !pastTyped;
 
   const confirm = async () => {
     if (busy || !ready) return;
@@ -262,6 +268,10 @@ export default function BookingsPage() {
               <p className={label}>2 · Pick a time</p>
               {sel.system && <p className="text-[11px] font-bold text-white/40">{sel.system} · {isToday ? 'today' : dayLabel(day).sub}</p>}
             </div>
+            <div className="flex gap-2 mb-2">
+              <input type="time" step={60} className={`${input} !w-40`} value={sel.time} onChange={(e: any) => setSel({ ...sel, time: e.target.value })} />
+              <p className="text-[11px] text-white/40 font-semibold self-center">Type any time, or tap a quick pick below.</p>
+            </div>
             <div className="flex gap-2 overflow-x-auto pb-1" style={{ scrollbarWidth: 'none' }}>
               {SLOTS.map((t) => {
                 const st = slotState(t); const on = sel.time === t;
@@ -320,7 +330,8 @@ export default function BookingsPage() {
 
           {/* summary + confirm */}
           <div className="mt-auto sticky bottom-0 -mx-4 px-4 pt-3 pb-4 bg-[#06080E]/90 backdrop-blur border-t border-white/10">
-            {clash.length > 0 && <p className="text-xs font-bold text-orange-300 mb-2">{sel.system} is taken then by {clash[0].label}. Pick another time.</p>}
+            {pastTyped && <p className="text-xs font-bold text-orange-300 mb-2">That time has already passed.</p>}
+            {!pastTyped && clash.length > 0 && <p className="text-xs font-bold text-orange-300 mb-2">{sel.system} is taken then by {clash[0].label}. Pick another time.</p>}
             <div className="flex items-center justify-between gap-3">
               <div className="min-w-0">
                 <p className="text-[11px] text-white/40 font-semibold truncate">{sel.system ? `${sel.system}${sel.time ? ` · ${formatTime(parseTime(sel.time) || 0)}` : ''} · ${sel.dur} hr${isPS(sel.system) && sel.controllers > 1 ? ` · ${sel.controllers} players` : ''}` : 'Your booking summary'}</p>
