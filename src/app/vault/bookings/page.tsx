@@ -59,6 +59,8 @@ function messageText(b: any): string {
   const dateTxt = d.length === 3 ? `${d[2]}/${d[1]}/${d[0]}` : String(b.booking_date || '');
   const hrs = Number(b.duration || 1);
   const durTxt = `${hrs} ${hrs === 1 ? 'Hour' : 'Hours'}`;
+  const total = priceFor(b.system_id, hrs, isPS(b.system_id) ? Number(b.controllers || 1) - 1 : 0);
+  const adv = Number(b.paid_amount || 0);
   return `Dear *${b.customer_name}*,
 
 Thank you for choosing Gamerarena! Your gaming slot has been successfully secured. Here are your booking details:
@@ -67,6 +69,9 @@ Thank you for choosing Gamerarena! Your gaming slot has been successfully secure
 ⏰ *Start Time:* ${w ? formatTime(w.start) : b.start_time}
 ⏳ *Duration:* ${durTxt}
 🎮 *System:* ${b.system_id}
+💰 *Total:* ₹${total}${adv > 0 ? `
+✅ *Paid in advance:* ₹${adv}
+💵 *Balance on arrival:* ₹${Math.max(0, total - adv)}` : ''}
 
 *⚠️ House Rules:*
 • *10-Minute Grace Period:* If you arrive more than 10 minutes late, your slot may be reassigned to the next waiting player.
