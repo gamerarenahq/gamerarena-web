@@ -108,6 +108,7 @@ export default function BookingsPage() {
   const [busy, setBusy] = useState(false);
   const [now, setNow] = useState(nowMinutes());
   const [editing, setEditing] = useState<any>(null);
+  const [tpage, setTpage] = useState(0);
   const [sel, setSel] = useState<any>({ system: '', time: '', dur: 1, controllers: 1, name: '', phone: '', paid: '' });
 
   useEffect(() => {
@@ -137,10 +138,13 @@ export default function BookingsPage() {
   const activeOn = (sys: string, except?: any) => daySales.find((s) => s.system === sys && s.status === 'Active' && String(s.id) !== String(except));
   const stateOf = (b: any) => {
     if (b.status === 'Cancelled') return 'Cancelled';
+    if (b.status === 'Finished') return 'Finished';
     if (b.status === 'No-Show') return 'Did not come';
     if (b.status === 'Live') { const fs = floorById[String(b.floor_sale_id)]; if (!fs) return 'Booked'; return fs.status === 'Completed' ? 'Finished' : 'On floor'; }
     return 'Booked';
   };
+
+  const upcomingList = useMemo(() => dayList.filter((b) => !['Finished', 'Did not come'].includes(stateOf(b))), [dayList, floorById]);
 
   // Availability for the chosen system and length (a slot is taken if the booking would clash)
   const slotState = (t: string): 'free' | 'busy' | 'past' => {
@@ -322,7 +326,7 @@ export default function BookingsPage() {
         <div className="flex items-center gap-2">
           <div className="flex bg-white/[0.05] border border-white/10 rounded-2xl p-1">
             <button onClick={() => setTab('book')} className={`px-4 py-2 rounded-xl text-sm font-black ${tab === 'book' ? grad : 'text-white/60'}`}>Book</button>
-            <button onClick={() => setTab('today')} className={`px-4 py-2 rounded-xl text-sm font-black ${tab === 'today' ? grad : 'text-white/60'}`}>Today · {dayList.length}</button>
+            <button onClick={() => setTab('today')} className={`px-4 py-2 rounded-xl text-sm font-black ${tab === 'today' ? grad : 'text-white/60'}`}>Today · {upcomingList.length}</button>
           </div>
           <a href="/" className="text-xs font-black text-white/50 px-2">Floor</a>
         </div>
@@ -452,8 +456,8 @@ export default function BookingsPage() {
 
       {tab === 'today' && (
         <div className="flex-1 px-4 pb-6 space-y-3">
-          {dayList.length === 0 && <div className={`${glass} p-6 text-center text-white/50 font-semibold`}>No bookings for this day yet.</div>}
-          {dayList.slice(0, 6).map((b) => {
+          {upcomingList.length === 0 && <div className={`${glass} p-6 text-center text-white/50 font-semibold`}>No upcoming bookings for this day.</div>}
+          {upcomingList.slice(tpage * 5, tpage * 5 + 5).map((b) => {
             const bw = windowOf(b.start_time, Number(b.duration || 1));
             const st = stateOf(b);
             const done = ['Finished', 'Did not come', 'Cancelled'].includes(st);
@@ -483,7 +487,13 @@ export default function BookingsPage() {
               </div>
             );
           })}
-          {dayList.length > 6 && <p className="text-xs text-white/40 text-center font-semibold">Showing 6 of {dayList.length}. Use another date to see more.</p>}
+          {upcomingList.length > 5 && (
+            <div className="flex items-center justify-between pt-1">
+              <button disabled={tpage === 0} onClick={() => setTpage(tpage - 1)} className="px-4 py-2 rounded-xl bg-white/[0.06] font-bold text-sm disabled:opacity-30">Previous</button>
+              <span className="text-xs text-white/40 font-semibold">{tpage + 1} of {Math.ceil(upcomingList.length / 5)}</span>
+              <button disabled={(tpage + 1) * 5 >= upcomingList.length} onClick={() => setTpage(tpage + 1)} className="px-4 py-2 rounded-xl bg-white/[0.06] font-bold text-sm disabled:opacity-30">Next</button>
+            </div>
+          )}
         </div>
       )}
     </div>
