@@ -45,9 +45,34 @@ function dayLabel(d: string): { top: string; sub: string } {
   const mon = new Date(Date.UTC(y, m - 1, dd)).toLocaleDateString('en-IN', { month: 'short', timeZone: 'UTC' });
   return { top: d === today ? 'Today' : d === tomorrow ? 'Tomorrow' : wd, sub: `${dd} ${mon}` };
 }
+// Phone: digits only, country code 91 removed, max 10 digits
+function cleanPhone(raw: string): string {
+  let d = String(raw || '').replace(/\D/g, '');
+  if (d.length === 12 && d.startsWith('91')) d = d.slice(2);
+  return d.slice(0, 10);
+}
+
+// WhatsApp confirmation message, exactly as agreed
 function messageText(b: any): string {
   const w = windowOf(b.start_time, Number(b.duration || 1));
-  return `Hi ${b.customer_name}, your gaming slot at Gamerarena is booked.\n\n🕒 ${w ? formatTime(w.start) + ' to ' + formatTime(w.end) : b.start_time}\n🎮 ${b.system_id}\n\nPlease arrive 5 minutes early. See you at Gamerarena!`;
+  const d = String(b.booking_date || '').slice(0, 10).split('-');
+  const dateTxt = d.length === 3 ? `${d[2]}/${d[1]}/${d[0]}` : String(b.booking_date || '');
+  const hrs = Number(b.duration || 1);
+  const durTxt = `${hrs} ${hrs === 1 ? 'Hour' : 'Hours'}`;
+  return `Dear *${b.customer_name}*,
+
+Thank you for choosing Gamerarena! Your gaming slot has been successfully secured. Here are your booking details:
+
+📅 *Date:* ${dateTxt}
+⏰ *Start Time:* ${w ? formatTime(w.start) : b.start_time}
+⏳ *Duration:* ${durTxt}
+🎮 *System:* ${b.system_id}
+
+*⚠️ House Rules:*
+• *10-Minute Grace Period:* If you arrive more than 10 minutes late, your slot may be reassigned to the next waiting player.
+• *Hard Stops:* To ensure everyone gets their turn, sessions must end strictly on time if another gamer is scheduled after you.
+
+See you at the arena! 🎮`;
 }
 
 function minLabel(m: number): string {
@@ -128,13 +153,13 @@ export default function BookingsPage() {
   const price = sel.system ? priceFor(sel.system, Number(sel.dur), isPS(sel.system) ? Number(sel.controllers) - 1 : 0) : 0;
   const clash = w && sel.system ? overlapsOn(sel.system, w, busyList) : [];
   const pastTyped = !!w && isToday && w.start < now;
-  const ready = !!sel.system && !!w && !!sel.name.trim() && clash.length === 0 && !pastTyped;
+  const ready = !!sel.system && !!w && !!sel.name.trim() && cleanPhone(sel.phone).length === 10 && clash.length === 0 && !pastTyped;
 
   const confirm = async () => {
     if (busy || !ready) return;
     setBusy(true);
     const res: any = await supabase.from('bookings').insert([{
-      customer_name: sel.name.trim(), phone_number: sel.phone.trim() || null, system_id: sel.system,
+      customer_name: sel.name.trim(), phone_number: cleanPhone(sel.phone), system_id: sel.system,
       booking_date: day, start_time: formatTime(w!.start), duration: Number(sel.dur), status: 'Booked',
       controllers: isPS(sel.system) ? Number(sel.controllers) : 1,
       paid_amount: Number(sel.paid) || 0, paid_method: Number(sel.paid) > 0 ? 'Cash' : null,
@@ -323,7 +348,7 @@ export default function BookingsPage() {
             <p className={`${label} mb-2`}>4 · Who is coming</p>
             <div className="grid grid-cols-2 gap-2">
               <input className={input} placeholder="Name" value={sel.name} onChange={(e: any) => setSel({ ...sel, name: e.target.value })} />
-              <input className={input} placeholder="Phone" inputMode="numeric" value={sel.phone} onChange={(e: any) => setSel({ ...sel, phone: e.target.value })} />
+              <input className={input} placeholder="Phone (10 digits)" inputMode="numeric" value={sel.phone} onChange={(e: any) => setSel({ ...sel, phone: cleanPhone(e.target.value) })} />
               <input className={`${input} col-span-2`} placeholder="Paid now ₹ (optional)" inputMode="numeric" value={sel.paid} onChange={(e: any) => setSel({ ...sel, paid: e.target.value })} />
             </div>
           </div>
@@ -353,7 +378,7 @@ export default function BookingsPage() {
             const bw = windowOf(b.start_time, Number(b.duration || 1));
             const st = stateOf(b);
             const done = ['Finished', 'Did not come', 'Cancelled'].includes(st);
-            const phone = String(b.phone_number || '').replace(/\D/g, '');
+            const phone = cleanPhone(b.phone_number);
             return (
               <div key={b.id} className={`${glass} p-4 ${done ? 'opacity-50' : ''}`}>
                 <div className="flex items-start justify-between gap-3">
@@ -371,7 +396,8 @@ export default function BookingsPage() {
                     {st === 'Booked' && <button onClick={() => setStatus(b, 'Cancelled')} className="bg-white/[0.06] px-4 py-2 rounded-xl text-sm font-bold text-red-300">Cancel</button>}
                     {st === 'On floor' && <button onClick={() => plusHour(b)} className="bg-white/[0.06] px-4 py-2 rounded-xl text-sm font-bold">+1 hour</button>}
                     {st === 'On floor' && <button onClick={() => cancelLive(b)} className="bg-white/[0.06] px-4 py-2 rounded-xl text-sm font-bold text-red-300">Cancel</button>}
-                    {phone && <a href={`https://wa.me/${phone.length === 10 ? '91' + phone : phone}?text=${encodeURIComponent(messageText(b))}`} target="_blank" rel="noreferrer" className="bg-[#25D366]/90 text-black px-4 py-2 rounded-xl text-sm font-black">WhatsApp</a>}
+                    {phone && <a href={`https://wa.me/91${phone}?text=${encodeURIComponent(messageText(b))}`} target="_blank" rel="noreferrer" className="bg-[#25D366]/90 text-black px-4 py-2 rounded-xl text-sm font-black">WhatsApp</a>}
+                    {phone && <button onClick={async () => { try { await navigator.clipboard.writeText(messageText(b)); alert('Message copied. Paste it in WhatsApp.'); } catch (e) { alert(messageText(b)); } }} className="bg-white/[0.06] px-4 py-2 rounded-xl text-sm font-bold text-[#00D0FF]">Copy message</button>}
                   </div>
                 )}
               </div>
