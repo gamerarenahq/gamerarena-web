@@ -115,6 +115,7 @@ export default function GamerarenaMasterERP() {
   const [extra, setExtra] = useState(0);
   const [time, setTime] = useState('');
   const [bookingRows, setBookingRows] = useState<any[]>([]);
+  const [floorPause, setFloorPause] = useState<any>(null);
   const [slotStart, setSlotStart] = useState('');
   const [slotDur, setSlotDur] = useState(1);
   const [isBookingMode, setIsBookingMode] = useState(false);
@@ -378,8 +379,8 @@ export default function GamerarenaMasterERP() {
     if (!currentTime || sessions.length === 0) return;
     sessions.filter(s => s.status === 'Active').forEach(s => {
        if (!s.entry_time) return;
-       const endTime = parse12HourToDate(s.entry_time, s.date).getTime() + (s.duration * 3600000);
-       const timeLeftMins = (endTime - currentTime.getTime()) / 60000;
+       const endTime = parse12HourToDate(s.entry_time, s.date).getTime() + (s.duration * 3600000) + (Number(s.pause_total_min || 0) * 60000);
+       const timeLeftMins = (endTime - (floorPause ? floorPause.pausedMs : currentTime.getTime())) / 60000;
        if (timeLeftMins <= 5.05 && timeLeftMins > 0 && !notifiedRef.current.has(s.id)) {
          notifiedRef.current.add(s.id); playAlertSound();
        }
@@ -402,6 +403,8 @@ export default function GamerarenaMasterERP() {
   }, [modal?.type]);
 
   async function fetchSessions() {
+    const { data: pz } = await supabase.from('floor_pauses').select('*').is('resumed_at', null).order('id', { ascending: false }).limit(1);
+    setFloorPause(pz && pz[0] ? { id: pz[0].id, pausedMs: new Date(pz[0].paused_at).getTime() } : null);
     const { data: bkData } = await supabase.from('bookings').select('*').eq('booking_date', getTodayString());
     setBookingRows(bkData || []);
     const { data: activeData } = await supabase.from('sales').select('*').in('status', ['Active', 'Hold', 'Reserved']);
@@ -435,6 +438,26 @@ export default function GamerarenaMasterERP() {
   const getHoldSessions = (sessionId: number) => sessions.filter(s => s.status === 'Hold' && s.method === `LinkedTo:${sessionId}`);
   const isSessionValid = (sessionId: number) => sessions.some(s => s.id === sessionId && (s.status === 'Active' || s.status === 'Hold' || s.status === 'Reserved'));
 
+  const pauseFloor = async () => {
+    if (!window.confirm('Pause the WHOLE floor?\n\nAll timers will freeze and no new check-ins can start until you resume.')) return;
+    const res: any = await supabase.from('floor_pauses').insert([{ paused_at: new Date().toISOString(), paused_by: 'staff' }]);
+    if (res && res.error) return alert('Could not pause: ' + res.error.message);
+    fetchSessions();
+  };
+  const resumeFloor = async () => {
+    if (!floorPause) return;
+    if (!window.confirm('Resume the floor?\n\nTimers restart, and the paused time is added back to every running session.')) return;
+    const resumedAt = new Date();
+    const pausedMin = Math.max(0, (resumedAt.getTime() - floorPause.pausedMs) / 60000);
+    const r1: any = await supabase.from('floor_pauses').update({ resumed_at: resumedAt.toISOString(), paused_minutes: Math.round(pausedMin * 100) / 100 }).eq('id', floorPause.id);
+    if (r1 && r1.error) return alert('Could not resume: ' + r1.error.message);
+    const { data: running } = await supabase.from('sales').select('*').eq('status', 'Active');
+    for (const x of (running || [])) {
+      await supabase.from('sales').update({ pause_total_min: Number(x.pause_total_min || 0) + pausedMin }).eq('id', x.id);
+    }
+    setFloorPause(null); fetchSessions();
+  };
+
   const handleLogin = async (e: any) => {
     e.preventDefault();
     try {
@@ -449,6 +472,7 @@ export default function GamerarenaMasterERP() {
   };
 
   const handleCheckIn = async () => {
+    if (floorPause) { alert('The floor is paused. Resume it before starting a session.'); return; }
     if (isProcessing) return; setIsProcessing(true);
     const finalPrice = getPrice(modal.sys.type, dur, extra);
     const advance = Math.min(Math.max(0, Math.round(Number(advAmount) || 0)), finalPrice);
@@ -605,7 +629,7 @@ export default function GamerarenaMasterERP() {
     const advanceTotal = advCashTotal + advUpiTotal;
 
     const expectedTotal = sessionsToClose.reduce((sum, x) => {
-        const gameCost = useMembership ? 0 : Number(x.total);
+        const gameCost = (useMembership && x.id === modal.session.id) ? 0 : Number(x.total);
         return sum + gameCost + Number(x.fnb_total || 0);
     }, 0);
 
@@ -615,7 +639,7 @@ export default function GamerarenaMasterERP() {
 
     const plan: any[] = [];
     for (const x of sessionsToClose) {
-      let sGameTotal = useMembership ? 0 : Number(x.total);
+      let sGameTotal = (useMembership && x.id === modal.session.id) ? 0 : Number(x.total);
       if (remainingDifference > 0 && !useMembership) {
           const applicableDiscount = Math.min(sGameTotal, remainingDifference);
           sGameTotal -= applicableDiscount;
@@ -644,7 +668,8 @@ export default function GamerarenaMasterERP() {
     setIsProcessing(true);
 
     let selectedMemberName = '';
-    const totalHoursPlayed = sessionsToClose.reduce((sum, x) => sum + Number(x.duration), 0);
+    // Membership hours: only the session being played now. Earlier unpaid hours are billed as money, not deducted.
+    const totalHoursPlayed = Number(modal.session.duration || 0);
     if (useMembership && selectedMemberId) {
         const memberItem = cafeMenu.find(m => String(m.id) === selectedMemberId);
         if (memberItem) {
@@ -1033,6 +1058,7 @@ export default function GamerarenaMasterERP() {
   // A Hold row whose session was already closed (an orphan) is not shown on any card, so it must not be counted here.
   const liveActiveIds = sessions.filter(s => s.status === 'Active').map(s => s.id);
   const busyToday = busyForDay(getTodayString(), sessions, bookingRows);
+  const pausedFor = floorPause ? Math.round((Date.now() - floorPause.pausedMs) / 60000) : 0;
   const nowParts = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date());
   const nowMin = (Number(nowParts.slice(0, 2)) * 60) + Number(nowParts.slice(3, 5));
   const nowHHMM = nowParts.slice(0, 5);
@@ -1089,6 +1115,12 @@ export default function GamerarenaMasterERP() {
         {/* MAIN CONTENT AREA */}
         <div className="w-full max-w-[1600px] mx-auto p-3 lg:flex lg:flex-col lg:h-screen lg:overflow-hidden">
             
+            {floorPause && (
+              <div className={`mb-3 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2 border ${pausedFor > 30 ? 'bg-red-500/15 border-red-500/50 text-red-200' : 'bg-orange-500/15 border-orange-500/40 text-orange-200'}`}>
+                <span className="font-black text-sm">⏸ FLOOR PAUSED for {pausedFor} min. Timers are frozen. No new check-ins until you resume.{pausedFor > 30 ? ' Still paused? Resume when the power is back.' : ''}</span>
+                <button onClick={resumeFloor} className="bg-emerald-500 text-black px-4 py-2 rounded-lg font-black text-sm">Resume floor</button>
+              </div>
+            )}
             {/* HEADER */}
             <div className="flex flex-col xl:flex-row justify-between items-start xl:items-center gap-3 mb-4 w-full lg:shrink-0 min-w-0">
               <div className="flex justify-between items-center w-full xl:w-auto">
@@ -1104,6 +1136,7 @@ export default function GamerarenaMasterERP() {
                 <button onClick={() => { setMemberReport(''); setModal({ type: 'members_hub' }); }} className="shrink-0 snap-start flex items-center justify-center gap-1 bg-[#121824] border border-[#1E293B] hover:border-purple-400 hover:text-purple-400 px-3 py-1.5 rounded-xl text-[10px] sm:text-[11px] font-bold transition-all shadow-sm whitespace-nowrap"><Users size={14} /> Members <kbd className="hidden lg:inline-block ml-1 px-1 py-0.5 bg-black/40 border border-[#2D3748] rounded text-[9px] text-gray-500 font-mono">M</kbd></button>
                 <button onClick={() => { setKhataReport(null); setModal({ type: 'khata_hub' }); }} className="shrink-0 snap-start flex items-center justify-center gap-1 bg-[#121824] border border-[#1E293B] hover:border-orange-400 hover:text-orange-400 px-3 py-1.5 rounded-xl text-[10px] sm:text-[11px] font-bold transition-all shadow-sm whitespace-nowrap"><Book size={14} /> Pending Dues <kbd className="hidden lg:inline-block ml-1 px-1 py-0.5 bg-black/40 border border-[#2D3748] rounded text-[9px] text-gray-500 font-mono">P</kbd></button>
                 <button onClick={() => { setSlotStart(''); setSlotDur(1); setModal({ type: 'slots' }); }} className="shrink-0 snap-start flex items-center justify-center gap-1 bg-[#121824] border border-[#1E293B] text-gray-300 hover:text-white px-3 py-2 rounded-xl text-xs font-black">Available slots</button>
+                <button onClick={floorPause ? resumeFloor : pauseFloor} className={`shrink-0 snap-start flex items-center justify-center gap-1 px-3 py-2 rounded-xl text-xs font-black border ${floorPause ? "bg-emerald-500 text-black border-emerald-500" : "bg-[#121824] text-orange-300 border-orange-500/40"}`}>{floorPause ? "▶ Resume floor" : "⏸ Pause floor"}</button>
                 <button id="btn-close-day" onClick={getEndOfDaySummary} disabled={isProcessing} className="shrink-0 snap-start flex items-center justify-center gap-1 bg-[#121824] border border-[#1E293B] hover:border-emerald-400 hover:text-emerald-400 px-3 py-1.5 rounded-xl text-[10px] sm:text-[11px] font-bold transition-all shadow-sm whitespace-nowrap"><MoonStar size={14} /> Close Day <kbd className="hidden lg:inline-block ml-1 px-1 py-0.5 bg-black/40 border border-[#2D3748] rounded text-[9px] text-gray-500 font-mono">C</kbd></button>
                 <button onClick={() => { setCart([]); setFnbPayMethod('Cash'); setFnbSplitCash(0); setModal({ type: 'fnb', isWalkin: true }); }} className="shrink-0 snap-start flex items-center justify-center gap-1 bg-[#121824] border border-[#1E293B] hover:border-[#00D0FF] hover:text-[#00D0FF] px-3 py-1.5 rounded-xl text-[10px] sm:text-[11px] font-bold transition-all shadow-sm whitespace-nowrap"><ShoppingCart size={14} /> Direct F&B <kbd className="hidden lg:inline-block ml-1 px-1 py-0.5 bg-black/40 border border-[#2D3748] rounded text-[9px] text-gray-500 font-mono">F</kbd></button>
                 <button onClick={() => { setMiscDesc(''); setMiscAmount(''); setMiscPayMethod('Cash'); setMiscSplitCash(0); setModal({ type: 'misc_income' }); }} className="shrink-0 snap-start flex items-center justify-center gap-1.5 bg-[#121824] border border-[#1E293B] hover:border-purple-400 hover:text-purple-400 px-3 py-1.5 rounded-xl text-[10px] sm:text-[11px] font-bold transition-all shadow-sm whitespace-nowrap"><Tag size={14} /> Misc</button>
@@ -1135,8 +1168,8 @@ export default function GamerarenaMasterERP() {
                    const entryTimeStr = activeSession.entry_time;
                    const durationHrs = activeSession.duration;
                    if (!entryTimeStr) return { text: '', color: 'text-white', isOverdue: false };
-                   const endTime = parse12HourToDate(entryTimeStr, activeSession.date).getTime() + (durationHrs * 3600000);
-                   const timeLeftMins = (endTime - new Date().getTime()) / 60000;
+                   const endTime = parse12HourToDate(entryTimeStr, activeSession.date).getTime() + (durationHrs * 3600000) + (Number(activeSession.pause_total_min || 0) * 60000);
+                   const timeLeftMins = (endTime - (floorPause ? floorPause.pausedMs : new Date().getTime())) / 60000;
                    if (timeLeftMins < 0) return { text: `🚨 ${Math.abs(Math.round(timeLeftMins))}m OVER`, color: 'text-red-400 animate-pulse drop-shadow-[0_0_8px_rgba(248,113,113,0.8)]', isOverdue: true };
                    if (timeLeftMins <= 5.05) return { text: `⚠️ ${Math.round(timeLeftMins)}m LEFT`, color: 'text-red-400 drop-shadow-[0_0_8px_rgba(248,113,113,0.6)]', isOverdue: false };
                    if (timeLeftMins <= 10) return { text: `⚠️ ${Math.round(timeLeftMins)}m LEFT`, color: 'text-orange-400', isOverdue: false };
